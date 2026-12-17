@@ -1,0 +1,681 @@
+From a5d84aa32333e7f10a3a2cf7d38f23e24a7b44e8 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:47 -0700
+Subject: [PATCH 06/14] [PowerPC][Darwin] Mach-O object writer, EH and debug
+ info, emulated TLS
+
+- PPCMachObjectWriter, rewritten for the current MC interfaces from the
+  writer removed in 2020 (3e851f4a688c): VANILLA, SECTDIFF/LOCAL_SECTDIFF,
+  BR24/BR14, HA16/LO16/HI16 and their _SECTDIFF forms with PAIR entries,
+  as cctools as writes them. A hello world's relocations are identical to
+  /usr/bin/as output for the same code.
+- DarwinPPCAsmBackend stamps the CPU subtype from -mcpu (ppc750, ppc7400,
+  ppc7450, ppc970), so lipo can merge per-CPU slices.
+- With the integrated assembler, Darwin PPC gets DWARF CFI exceptions and
+  debug info back (__eh_frame from MC). -S output for Apple's as needs
+  -fno-asynchronous-unwind-tables and no -g.
+- Emulated TLS by default (no TLV in dyld before 10.7), so thread_local and
+  __thread work through libgcc's __emutls_get_address.
+
+clang++ -std=c++20 against GCC 15's libstdc++, linked with g++-mp-15:
+exceptions (across frames, threads, rethrow), RTTI, std::format, ranges,
+std::thread, thread_local all pass on Mac OS X 10.5.8.
+---
+ clang/lib/Basic/Targets/PPC.h                 |   2 +
+ llvm/include/llvm/TargetParser/Triple.h       |   5 +-
+ .../PowerPC/MCTargetDesc/CMakeLists.txt       |   1 +
+ .../PowerPC/MCTargetDesc/PPCAsmBackend.cpp    |  29 ++
+ .../PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp     |  12 +-
+ .../MCTargetDesc/PPCMachObjectWriter.cpp      | 294 ++++++++++++++++++
+ llvm/lib/TargetParser/Triple.cpp              |   6 -
+ ppc-darwin/cxxtest.cpp                        | 164 ++++++++++
+ ppc-darwin/ppc-clang                          |   6 +
+ ppc-darwin/ppc-clang++                        |   9 +
+ 10 files changed, 515 insertions(+), 13 deletions(-)
+ create mode 100644 llvm/lib/Target/PowerPC/MCTargetDesc/PPCMachObjectWriter.cpp
+ create mode 100644 ppc-darwin/cxxtest.cpp
+ create mode 100644 ppc-darwin/ppc-clang
+ create mode 100644 ppc-darwin/ppc-clang++
+
+diff --git a/clang/lib/Basic/Targets/PPC.h b/clang/lib/Basic/Targets/PPC.h
+index efb5ace7bf65..e2d98536c6f7 100644
+--- a/clang/lib/Basic/Targets/PPC.h
++++ b/clang/lib/Basic/Targets/PPC.h
+@@ -524,6 +524,8 @@ public:
+     PtrDiffType = SignedInt;    // for http://llvm.org/bugs/show_bug.cgi?id=15726
+     LongLongAlign = 32;
+     DoubleAlign = 32;
++    // thread_local / __thread via emulated TLS (no native TLV before 10.7).
++    TLSSupported = true;
+     resetDataLayout();
+   }
+ 
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index c5af232523c6..1106818836db 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -1274,8 +1274,11 @@ public:
+   ///
+   /// Note: Android API level 29 (10) introduced ELF TLS.
+   bool hasDefaultEmulatedTLS() const {
++    // Mac OS X before 10.7 has no native TLV support in dyld; PowerPC Darwin
++    // uses emulated TLS (libgcc's __emutls_get_address, as GCC does there).
+     return (isAndroid() && isAndroidVersionLT(29)) || isOSOpenBSD() ||
+-           isWindowsCygwinEnvironment() || isOHOSFamily();
++           isWindowsCygwinEnvironment() || isOHOSFamily() ||
++           (isOSDarwin() && isPPC());
+   }
+ 
+   /// True if the target uses TLSDESC by default.
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/CMakeLists.txt b/llvm/lib/Target/PowerPC/MCTargetDesc/CMakeLists.txt
+index 8eb013d18616..731f2f8a6daa 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/CMakeLists.txt
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/CMakeLists.txt
+@@ -6,6 +6,7 @@ add_llvm_component_library(LLVMPowerPCDesc
+   PPCMCCodeEmitter.cpp
+   PPCPredicates.cpp
+   PPCELFObjectWriter.cpp
++  PPCMachObjectWriter.cpp
+   PPCXCOFFObjectWriter.cpp
+   PPCELFStreamer.cpp
+   PPCXCOFFStreamer.cpp
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCAsmBackend.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCAsmBackend.cpp
+index 72a5e60a01d8..aa13ec026e94 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCAsmBackend.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCAsmBackend.cpp
+@@ -21,6 +21,7 @@
+ #include "llvm/MC/MCSymbolELF.h"
+ #include "llvm/MC/MCSymbolXCOFF.h"
+ #include "llvm/MC/MCValue.h"
++#include "llvm/ADT/StringSwitch.h"
+ #include "llvm/MC/TargetRegistry.h"
+ #include "llvm/Support/ErrorHandling.h"
+ using namespace llvm;
+@@ -263,6 +264,32 @@ public:
+   std::optional<MCFixupKind> getFixupKind(StringRef Name) const override;
+ };
+ 
++class DarwinPPCAsmBackend : public PPCAsmBackend {
++  uint32_t CPUSubtype;
++
++public:
++  DarwinPPCAsmBackend(const Target &T, const Triple &TT, StringRef CPU)
++      : PPCAsmBackend(T, TT), CPUSubtype(subtypeForCPU(CPU)) {}
++
++  // Stamp the object with the CPU it was compiled for, as Apple's assembler
++  // does for -arch ppc7400 / ppc970, so lipo can merge per-CPU slices.
++  static uint32_t subtypeForCPU(StringRef CPU) {
++    return StringSwitch<uint32_t>(CPU)
++        .Cases({"750", "g3"}, MachO::CPU_SUBTYPE_POWERPC_750)
++        .Cases({"7400", "g4"}, MachO::CPU_SUBTYPE_POWERPC_7400)
++        .Cases({"7450", "g4+"}, MachO::CPU_SUBTYPE_POWERPC_7450)
++        .Cases({"970", "g5"}, MachO::CPU_SUBTYPE_POWERPC_970)
++        .Default(MachO::CPU_SUBTYPE_POWERPC_ALL);
++  }
++
++  std::unique_ptr<MCObjectTargetWriter>
++  createObjectTargetWriter() const override {
++    return createPPCMachObjectWriter(TT.isArch64Bit(),
++                                     cantFail(MachO::getCPUType(TT)),
++                                     CPUSubtype);
++  }
++};
++
+ class XCOFFPPCAsmBackend : public PPCAsmBackend {
+ public:
+   XCOFFPPCAsmBackend(const Target &T, const Triple &TT)
+@@ -311,6 +338,8 @@ MCAsmBackend *llvm::createPPCAsmBackend(const Target &T,
+                                         const MCRegisterInfo &MRI,
+                                         const MCTargetOptions &Options) {
+   const Triple &TT = STI.getTargetTriple();
++  if (TT.isOSDarwin())
++    return new DarwinPPCAsmBackend(T, TT, STI.getCPU());
+   if (TT.isOSBinFormatXCOFF())
+     return new XCOFFPPCAsmBackend(T, TT);
+ 
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
+index 2d0c6147bd9c..613b841ac8a3 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
+@@ -234,18 +234,18 @@ PPCDarwinMCAsmInfo::PPCDarwinMCAsmInfo(bool is64Bit, const Triple &T,
+   SeparatorString = "@";
+   CommentString = ";";
+ 
+-  // FIXME: Apple's assemblers for PowerPC have no .cfi_* or .loc directives;
+-  // GCC 4.0 writes __eh_frame and the DWARF sections out as data instead.
+-  // Until the asm streamer can do the same, emit no unwind or debug info:
+-  // C works, C++ exceptions and -g do not.
+-  ExceptionsType = ExceptionHandling::None;
++  // Unwind and debug info need LLVM's integrated assembler (the default):
++  // Apple's PowerPC assemblers have no .cfi_* or .loc directives. To feed
++  // them -S output, compile with -fno-asynchronous-unwind-tables
++  // -fno-exceptions and without -g.
++  ExceptionsType = ExceptionHandling::DwarfCFI;
+ 
+   // We can't emit a 64-bit unit in PPC32 mode.
+   if (!is64Bit)
+     Data64bitsDirective = nullptr;
+ 
+   AssemblerDialect = 1; // New-Style mnemonics.
+-  SupportsDebugInformation = false;
++  SupportsDebugInformation = true;
+   MinInstAlignment = 4;
+ 
+   // The cctools assembler shipped with Mac OS X 10.5 and earlier lacks
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMachObjectWriter.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMachObjectWriter.cpp
+new file mode 100644
+index 000000000000..5cc8233b4b30
+--- /dev/null
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMachObjectWriter.cpp
+@@ -0,0 +1,294 @@
++//===-- PPCMachObjectWriter.cpp - PPC Mach-O Writer -----------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// 32-bit PowerPC Mach-O relocations, as Apple's cctools assembler writes them
++// for Mac OS X 10.5 and earlier (see <mach-o/ppc/reloc.h>):
++//
++//   .long sym            PPC_RELOC_VANILLA (extern, or section-relative)
++//   .long a - b          PPC_RELOC_SECTDIFF / LOCAL_SECTDIFF + PAIR (scattered)
++//   bl/b sym             PPC_RELOC_BR24, bc sym  PPC_RELOC_BR14 (pc-relative)
++//   ha16/lo16/hi16(sym)  PPC_RELOC_HA16/LO16/HI16 + PAIR
++//   ha16(a - b) ...      PPC_RELOC_HA16_SECTDIFF/... + PAIR (scattered)
++//
++// For the 16-bit forms the instruction holds one half of the full value and
++// the PAIR entry's r_address holds the other half, so the linker can rebuild
++// the 32-bit value. Their r_address is the start of the instruction.
++//
++// Based on the writer LLVM removed in 2020 (commit 3e851f4a688c), rewritten
++// for the current MC interfaces.
++//
++//===----------------------------------------------------------------------===//
++
++#include "MCTargetDesc/PPCFixupKinds.h"
++#include "MCTargetDesc/PPCMCAsmInfo.h"
++#include "MCTargetDesc/PPCMCTargetDesc.h"
++#include "llvm/ADT/Twine.h"
++#include "llvm/BinaryFormat/MachO.h"
++#include "llvm/MC/MCAssembler.h"
++#include "llvm/MC/MCContext.h"
++#include "llvm/MC/MCFixup.h"
++#include "llvm/MC/MCMachObjectWriter.h"
++#include "llvm/MC/MCSection.h"
++#include "llvm/MC/MCSymbolMachO.h"
++#include "llvm/MC/MCValue.h"
++#include "llvm/Support/ErrorHandling.h"
++
++using namespace llvm;
++
++namespace {
++class PPCMachObjectWriter : public MCMachObjectTargetWriter {
++public:
++  PPCMachObjectWriter(bool Is64Bit, uint32_t CPUType, uint32_t CPUSubtype)
++      : MCMachObjectTargetWriter(Is64Bit, CPUType, CPUSubtype) {
++    setLocalDifferenceRelocationType(MachO::PPC_RELOC_LOCAL_SECTDIFF);
++  }
++
++  void recordRelocation(MachObjectWriter *Writer, MCAssembler &Asm,
++                        const MCFragment *Fragment, const MCFixup &Fixup,
++                        MCValue Target, uint64_t &FixedValue) override;
++};
++} // namespace
++
++// struct relocation_info on a big-endian host: r_symbolnum is the top 24 bits
++// of the second word, then r_pcrel, r_length, r_extern, r_type.
++static MachO::any_relocation_info makeReloc(uint32_t Address,
++                                            uint32_t SymbolNum, bool IsPCRel,
++                                            unsigned Log2Size, bool IsExtern,
++                                            unsigned Type) {
++  MachO::any_relocation_info MRE;
++  MRE.r_word0 = Address;
++  MRE.r_word1 = (SymbolNum << 8) | (unsigned(IsPCRel) << 7) | (Log2Size << 5) |
++                (unsigned(IsExtern) << 4) | (Type & 0xf);
++  return MRE;
++}
++
++// struct scattered_relocation_info: same layout on either endianness.
++static MachO::any_relocation_info makeScattered(uint32_t Address,
++                                                unsigned Type,
++                                                unsigned Log2Size,
++                                                bool IsPCRel, uint32_t Value) {
++  MachO::any_relocation_info MRE;
++  MRE.r_word0 = MachO::R_SCATTERED | (unsigned(IsPCRel) << 30) |
++                (Log2Size << 28) | ((Type & 0xf) << 24) |
++                (Address & 0x00ffffff);
++  MRE.r_word1 = Value;
++  return MRE;
++}
++
++static void addReloc(MachObjectWriter *Writer, const MCSymbol *RelSymbol,
++                     const MCSection *Sec, MachO::any_relocation_info MRE) {
++  Writer->addRelocation(RelSymbol, Sec, MRE);
++}
++
++static uint32_t ha16(uint32_t V) { return ((V + 0x8000) >> 16) & 0xffff; }
++
++void PPCMachObjectWriter::recordRelocation(MachObjectWriter *Writer,
++                                           MCAssembler &Asm,
++                                           const MCFragment *Fragment,
++                                           const MCFixup &Fixup,
++                                           MCValue Target,
++                                           uint64_t &FixedValue) {
++  if (is64Bit()) {
++    reportError(Fixup.getLoc(), "64-bit PowerPC Mach-O relocations are not supported");
++    return;
++  }
++
++  const unsigned Kind = Fixup.getKind();
++  const bool IsPCRel = Fixup.isPCRel();
++  const MCSection *Sec = Fragment->getParent();
++  uint32_t FixupOffset = Asm.getFragmentOffset(*Fragment) + Fixup.getOffset();
++  const MCSymbol *A = Target.getAddSym();
++  const MCSymbol *B = Target.getSubSym();
++  const auto Spec = Target.getSpecifier();
++
++  // ---- 16-bit halves: lis/addis/la/lwz ... ha16()/lo16()/hi16() ----------
++  if (Kind == PPC::fixup_ppc_half16) {
++    unsigned Base;
++    switch (Spec) {
++    case PPC::S_LO:
++      Base = MachO::PPC_RELOC_LO16;
++      break;
++    case PPC::S_HA:
++      Base = MachO::PPC_RELOC_HA16;
++      break;
++    case PPC::S_HI:
++      Base = MachO::PPC_RELOC_HI16;
++      break;
++    default:
++      reportError(Fixup.getLoc(), "unsupported 16-bit relocation on Darwin");
++      return;
++    }
++    // The relocation names the instruction, not its low halfword.
++    FixupOffset &= ~uint32_t(3);
++    if (!A) {
++      reportError(Fixup.getLoc(), "16-bit relocation without a symbol");
++      return;
++    }
++
++    uint32_t Full;          // the 32-bit value the two halves describe
++    bool Scattered = false; // a - b forms
++    uint32_t AValue = 0, BValue = 0;
++    const MCSymbol *RelSymbol = nullptr;
++    uint32_t SymbolNum = 0;
++
++    if (B) {
++      if (!A->getFragment() || !B->getFragment()) {
++        reportError(Fixup.getLoc(),
++                    "symbols in a 16-bit difference must be defined here");
++        return;
++      }
++      AValue = Writer->getSymbolAddress(*A);
++      BValue = Writer->getSymbolAddress(*B);
++      // FixedValue is offset(A) - offset(B) + constant; make it absolute.
++      Full = uint32_t(FixedValue) +
++             Writer->getSectionAddress(A->getFragment()->getParent()) -
++             Writer->getSectionAddress(B->getFragment()->getParent());
++      Scattered = true;
++    } else if (Writer->doesSymbolRequireExternRelocation(*A)) {
++      RelSymbol = A;
++      Full = uint32_t(FixedValue);
++      if (!A->isUndefined())
++        Full -= Asm.getSymbolOffset(*A); // the addend only
++    } else {
++      SymbolNum = A->getSection().getOrdinal() + 1;
++      Full = uint32_t(FixedValue) + Writer->getSectionAddress(&A->getSection());
++    }
++
++    uint32_t Mine, Other;
++    switch (Base) {
++    case MachO::PPC_RELOC_LO16:
++      Mine = Full & 0xffff;
++      Other = Full >> 16;
++      break;
++    case MachO::PPC_RELOC_HA16:
++      Mine = ha16(Full);
++      Other = Full & 0xffff;
++      break;
++    default: // HI16
++      Mine = Full >> 16;
++      Other = Full & 0xffff;
++      break;
++    }
++    FixedValue = Mine;
++
++    if (Scattered) {
++      if (FixupOffset > 0xffffff) {
++        reportError(Fixup.getLoc(),
++                    "section too large for a scattered relocation");
++        return;
++      }
++      unsigned Type = Base == MachO::PPC_RELOC_LO16
++                          ? MachO::PPC_RELOC_LO16_SECTDIFF
++                      : Base == MachO::PPC_RELOC_HA16
++                          ? MachO::PPC_RELOC_HA16_SECTDIFF
++                          : MachO::PPC_RELOC_HI16_SECTDIFF;
++      // Written in reverse order: the PAIR goes in first.
++      addReloc(Writer, nullptr, Sec,
++                            makeScattered(Other, MachO::PPC_RELOC_PAIR, 2,
++                                          false, BValue));
++      addReloc(Writer, nullptr, Sec,
++                            makeScattered(FixupOffset, Type, 2, false, AValue));
++      return;
++    }
++    addReloc(Writer, nullptr, Sec,
++                          makeReloc(Other, 0, false, 2, false,
++                                    MachO::PPC_RELOC_PAIR));
++    addReloc(Writer, RelSymbol, Sec,
++                          makeReloc(FixupOffset, SymbolNum, false, 2, false,
++                                    Base));
++    return;
++  }
++
++  // ---- branches: b/bl sym, bc sym -----------------------------------------
++  if (Kind == PPC::fixup_ppc_br24 || Kind == PPC::fixup_ppc_brcond14) {
++    unsigned Type = Kind == PPC::fixup_ppc_br24 ? MachO::PPC_RELOC_BR24
++                                                : MachO::PPC_RELOC_BR14;
++    if (!A || B || !IsPCRel) {
++      reportError(Fixup.getLoc(), "unsupported branch relocation on Darwin");
++      return;
++    }
++    const MCSymbol *RelSymbol = nullptr;
++    uint32_t SymbolNum = 0;
++    // FixedValue is offset(A) + constant - offset(fixup), all section-relative.
++    if (Writer->doesSymbolRequireExternRelocation(*A)) {
++      RelSymbol = A;
++      if (!A->isUndefined())
++        FixedValue -= Asm.getSymbolOffset(*A);
++    } else {
++      SymbolNum = A->getSection().getOrdinal() + 1;
++      FixedValue += Writer->getSectionAddress(&A->getSection());
++    }
++    // The instruction holds target - instruction address.
++    FixedValue -= Writer->getSectionAddress(Sec);
++    addReloc(Writer, RelSymbol, Sec,
++                          makeReloc(FixupOffset, SymbolNum, true, 2, false,
++                                    Type));
++    return;
++  }
++
++  // ---- data: .long sym, .long a - b ---------------------------------------
++  if (Kind == FK_Data_4) {
++    if (!A) {
++      reportError(Fixup.getLoc(), "data relocation without a symbol");
++      return;
++    }
++    if (B) {
++      if (!A->getFragment() || !B->getFragment()) {
++        reportError(Fixup.getLoc(),
++                    "symbols in a difference must be defined in this file");
++        return;
++      }
++      if (FixupOffset > 0xffffff) {
++        reportError(Fixup.getLoc(),
++                    "section too large for a scattered relocation");
++        return;
++      }
++      uint32_t AValue = Writer->getSymbolAddress(*A);
++      uint32_t BValue = Writer->getSymbolAddress(*B);
++      FixedValue += Writer->getSectionAddress(A->getFragment()->getParent()) -
++                    Writer->getSectionAddress(B->getFragment()->getParent());
++      if (IsPCRel)
++        FixedValue -= Writer->getSectionAddress(Sec);
++      unsigned Type = static_cast<const MCSymbolMachO *>(A)->isExternal()
++                          ? MachO::PPC_RELOC_SECTDIFF
++                                      : MachO::PPC_RELOC_LOCAL_SECTDIFF;
++      addReloc(Writer, nullptr, Sec,
++                            makeScattered(0, MachO::PPC_RELOC_PAIR, 2, false,
++                                          BValue));
++      addReloc(Writer, nullptr, Sec,
++                            makeScattered(FixupOffset, Type, 2, false, AValue));
++      return;
++    }
++    if (IsPCRel) {
++      reportError(Fixup.getLoc(), "pc-relative data relocation on Darwin PowerPC");
++      return;
++    }
++    const MCSymbol *RelSymbol = nullptr;
++    uint32_t SymbolNum = 0;
++    if (Writer->doesSymbolRequireExternRelocation(*A)) {
++      RelSymbol = A;
++      if (!A->isUndefined())
++        FixedValue -= Asm.getSymbolOffset(*A);
++    } else {
++      SymbolNum = A->getSection().getOrdinal() + 1;
++      FixedValue += Writer->getSectionAddress(&A->getSection());
++    }
++    addReloc(Writer, RelSymbol, Sec,
++                          makeReloc(FixupOffset, SymbolNum, false, 2, false,
++                                    MachO::PPC_RELOC_VANILLA));
++    return;
++  }
++
++  reportError(Fixup.getLoc(), "unsupported relocation on Darwin PowerPC");
++}
++
++std::unique_ptr<MCObjectTargetWriter>
++llvm::createPPCMachObjectWriter(bool Is64Bit, uint32_t CPUType,
++                                uint32_t CPUSubtype) {
++  return std::make_unique<PPCMachObjectWriter>(Is64Bit, CPUType, CPUSubtype);
++}
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index 16f04baaf8fa..2e4fe7ce7088 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -2534,12 +2534,6 @@ ExceptionHandling Triple::getDefaultExceptionHandling() const {
+                                          : ExceptionHandling::DwarfCFI;
+   }
+ 
+-  // FIXME: PowerPC Darwin has DWARF EH, but the cctools assemblers it uses
+-  // cannot read .cfi_* directives, and LLVM does not yet write __eh_frame as
+-  // data for them. Until it does, no EH model.
+-  if (isPPC() && isOSDarwin())
+-    return ExceptionHandling::None;
+-
+   if (isAArch64() || isX86() || isPPC() || isMIPS() || isSPARC() || isBPF() ||
+       isRISCV() || isLoongArch())
+     return ExceptionHandling::DwarfCFI;
+diff --git a/ppc-darwin/cxxtest.cpp b/ppc-darwin/cxxtest.cpp
+new file mode 100644
+index 000000000000..6fcb210282d7
+--- /dev/null
++++ b/ppc-darwin/cxxtest.cpp
+@@ -0,0 +1,164 @@
++// C++ smoke test for clang on Mac OS X 10.5 PowerPC with GCC 15's libstdc++.
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <format>
++#include <functional>
++#include <iostream>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <ranges>
++#include <sstream>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <variant>
++#include <vector>
++
++static int failures = 0;
++#define CHECK(c)                                                               \
++  do {                                                                         \
++    if (!(c)) {                                                                \
++      std::printf("FAIL line %d: %s\n", __LINE__, #c);                         \
++      ++failures;                                                              \
++    }                                                                          \
++  } while (0)
++
++struct Tracker {
++  static int live;
++  int id;
++  explicit Tracker(int i) : id(i) { ++live; }
++  ~Tracker() { --live; }
++};
++int Tracker::live = 0;
++
++struct MyError : std::runtime_error {
++  int code;
++  MyError(const std::string &m, int c) : std::runtime_error(m), code(c) {}
++};
++
++[[gnu::noinline]] void thrower(int depth) {
++  Tracker t(depth);
++  if (depth == 0)
++    throw MyError("deep", 42);
++  thrower(depth - 1);
++}
++
++struct Base {
++  virtual ~Base() = default;
++  virtual std::string name() const { return "base"; }
++};
++struct Derived : Base {
++  std::string name() const override { return "derived"; }
++};
++
++thread_local int tls_counter = 0;
++
++int main() {
++  // Exceptions through several frames, with destructors run on the way.
++  try {
++    thrower(5);
++    CHECK(false);
++  } catch (const MyError &e) {
++    CHECK(e.code == 42);
++    CHECK(std::string(e.what()) == "deep");
++  }
++  CHECK(Tracker::live == 0);
++
++  // Exceptions thrown by the library itself.
++  try {
++    std::vector<int> v;
++    (void)v.at(3);
++    CHECK(false);
++  } catch (const std::out_of_range &) {
++  }
++  try {
++    throw 7;
++  } catch (int x) {
++    CHECK(x == 7);
++  }
++
++  // RTTI and virtual dispatch.
++  std::unique_ptr<Base> b = std::make_unique<Derived>();
++  CHECK(b->name() == "derived");
++  CHECK(dynamic_cast<Derived *>(b.get()) != nullptr);
++  CHECK(std::string(typeid(*b).name()).find("Derived") != std::string::npos);
++
++  // Containers, algorithms, lambdas, std::function.
++  std::map<std::string, int> m{{"g3", 750}, {"g4", 7400}, {"g5", 970}};
++  CHECK(m.at("g4") == 7400);
++  std::vector<int> v{5, 3, 9, 1, 7};
++  std::sort(v.begin(), v.end());
++  CHECK(v.front() == 1 && v.back() == 9);
++  std::function<int(int)> sq = [](int x) { return x * x; };
++  CHECK(sq(12) == 144);
++
++  // C++20: ranges, std::format.
++  auto evens = v | std::views::filter([](int x) { return x % 2 == 1; }) |
++               std::views::transform([](int x) { return x * 10; });
++  int sum = 0;
++  for (int x : evens)
++    sum += x;
++  CHECK(sum == 250);
++  CHECK(std::format("{}-{:04x}-{:.2f}", "ppc", 970, 3.14159) == "ppc-03ca-3.14");
++
++  // optional, variant, shared_ptr.
++  std::optional<int> o;
++  CHECK(!o.has_value());
++  o = 5;
++  CHECK(*o == 5);
++  std::variant<int, std::string> var = std::string("leopard");
++  CHECK(std::get<std::string>(var) == "leopard");
++  auto sp = std::make_shared<Tracker>(1);
++  {
++    auto sp2 = sp;
++    CHECK(sp.use_count() == 2);
++  }
++  CHECK(sp.use_count() == 1);
++
++  // iostream and stringstream (locale, long double).
++  std::ostringstream os;
++  os << 42 << ' ' << 2.5 << ' ' << 1.25L;
++  CHECK(os.str() == "42 2.5 1.25");
++
++  // Threads, mutex, atomics, thread_local.
++  std::atomic<int> counter{0};
++  std::mutex mu;
++  long total = 0;
++  std::vector<std::thread> threads;
++  for (int t = 0; t < 4; ++t)
++    threads.emplace_back([&] {
++      for (int i = 0; i < 1000; ++i) {
++        ++tls_counter;
++        counter.fetch_add(1);
++        std::lock_guard<std::mutex> g(mu);
++        total += 1;
++      }
++      CHECK(tls_counter == 1000);
++    });
++  for (auto &t : threads)
++    t.join();
++  CHECK(counter.load() == 4000);
++  CHECK(total == 4000);
++  CHECK(tls_counter == 0);
++
++  // An exception thrown in a thread and passed back.
++  std::exception_ptr ep;
++  std::thread([&] {
++    try {
++      throw MyError("from thread", 9);
++    } catch (...) {
++      ep = std::current_exception();
++    }
++  }).join();
++  try {
++    std::rethrow_exception(ep);
++  } catch (const MyError &e) {
++    CHECK(e.code == 9);
++  }
++
++  std::cout << (failures ? "FAILED " : "all passed ") << failures << std::endl;
++  return failures != 0;
++}
+diff --git a/ppc-darwin/ppc-clang b/ppc-darwin/ppc-clang
+new file mode 100644
+index 000000000000..709480fa6b7a
+--- /dev/null
++++ b/ppc-darwin/ppc-clang
+@@ -0,0 +1,6 @@
++#!/bin/sh
++# Cross clang for Mac OS X 10.5 PowerPC (revived Darwin PPC backend).
++# Default slice is G4; pass -arch ppc970 (or ppc750) to override.
++H=$HOME/llvm-ppc
++case " $* " in *" -arch "*) ARCH= ;; *) ARCH="-arch ppc7400" ;; esac
++exec "$H/build/bin/clang" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" "$@"
+diff --git a/ppc-darwin/ppc-clang++ b/ppc-darwin/ppc-clang++
+new file mode 100644
+index 000000000000..818f89fa24a5
+--- /dev/null
++++ b/ppc-darwin/ppc-clang++
+@@ -0,0 +1,9 @@
++#!/bin/sh
++# Cross clang++ for Mac OS X 10.5 PowerPC, using GCC 15's libstdc++ headers
++# (MacPorts gcc15). Link the objects on the Mac with g++-mp-15 so the GCC 15
++# runtime (libstdc++.6, libgcc_s.1.1) comes along.
++H=$HOME/llvm-ppc
++C=$H/gcc15/c++
++case " $* " in *" -arch "*) ARCH= ;; *) ARCH="-arch ppc7400" ;; esac
++exec "$H/build/bin/clang++" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" \
++  -stdlib=libstdc++ -nostdinc++ -isystem "$C" -isystem "$C/powerpc-apple-darwin9" -isystem "$C/backward" "$@"
+-- 
+2.50.1 (Apple Git-155)
+

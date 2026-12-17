@@ -1,0 +1,31 @@
+From c6efea0e7aa918e137df713ecacc7c76cd178865 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:46 -0700
+Subject: [PATCH 05/14] [PowerPC][Darwin] Print condition register bits as
+ numbers
+
+Apple's assembler cannot evaluate "4*cr2+eq" or "gt" as a bit operand
+("expression must be absolute"); GCC writes bit numbers, and so do we.
+Found by building md4c: its md2html, built with this clang, now matches
+the gcc-4.0 build byte for byte on every md4c test document (70 runs).
+---
+ llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
+index 70d1987d05cc..e08eb604dd93 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
+@@ -586,7 +586,8 @@ bool PPCInstPrinter::showRegistersWithPercentPrefix(const char *RegName) const {
+ const char *
+ PPCInstPrinter::getVerboseConditionRegName(MCRegister Reg,
+                                            unsigned RegEncoding) const {
+-  if (!TT.isOSDarwin() && !FullRegNames && !MAI.useFullRegisterNames())
++  // Apple's assembler cannot evaluate "4*cr2+eq"; Darwin gets bit numbers.
++  if (TT.isOSDarwin() || (!FullRegNames && !MAI.useFullRegisterNames()))
+     return nullptr;
+   if (Reg < PPC::CR0EQ || Reg > PPC::CR7UN)
+     return nullptr;
+-- 
+2.50.1 (Apple Git-155)
+

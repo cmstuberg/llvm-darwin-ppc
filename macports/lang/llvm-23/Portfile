@@ -1,0 +1,80 @@
+# -*- coding: utf-8; mode: tcl; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- vim:fenc=utf-8:ft=tcl:et:sw=4:ts=4:sts=4
+
+# LLVM 23 for Mac OS X 10.5 PowerPC, from the revived Darwin PowerPC fork
+# (github.com/cmstuberg/llvm-darwin-ppc). MacPorts' own llvm-23 does not build on PowerPC: LLVM
+# dropped Darwin PowerPC in 2018-2025. This port installs a prebuilt tree
+# (static libraries, headers, CMake package files) into the same layout as
+# the stock port, so ports that depend on llvm-23 find it as usual.
+#
+# The tree is cross-built on a current Mac and linked on the PowerPC Mac;
+# set ppc_llvm_stage to where it was unpacked.
+
+PortSystem          1.0
+
+name                llvm-23
+version             23.1.8
+revision            4
+categories          lang
+license             Apache-2 NCSA
+maintainers         nomaintainer
+platforms           {darwin == 9}
+supported_archs     ppc
+description         LLVM 23 (Darwin PowerPC fork), prebuilt
+long_description    {*}${description}. Libraries and headers for ports that \
+                    depend on llvm-23, with the PowerPC Darwin target restored.
+
+set llvm_dir        ${prefix}/libexec/llvm-23
+# Where the installed host tree (DESTDIR of the cross-built install) was unpacked:nset ppc_llvm_stage  /opt/llvm-darwin-ppc/stage${llvm_dir}
+
+# Built against GCC 15's libstdc++ (libgcc15 provides the runtime).
+depends_lib         port:libgcc15 port:gcc15 port:legacy-support
+
+distfiles
+use_configure       no
+build {}
+
+destroot {
+    xinstall -d ${destroot}${llvm_dir}
+    foreach d {bin include lib} {
+        xinstall -d ${destroot}${llvm_dir}/${d}
+    }
+    # LLVMExports.cmake references llvm-tblgen.
+    xinstall -m 0755 ${ppc_llvm_stage}/bin/llvm-tblgen ${destroot}${llvm_dir}/bin/
+    # Everything that is not clang's.
+    foreach f [glob -nocomplain -directory ${ppc_llvm_stage}/include *] {
+        if {![string match *clang* [file tail ${f}]]} {
+            file copy ${f} ${destroot}${llvm_dir}/include/
+        }
+    }
+    foreach f [glob -nocomplain -directory ${ppc_llvm_stage}/lib *] {
+        set t [file tail ${f}]
+        if {![string match libclang* ${t}] && ${t} ne "clang"} {
+            if {${t} eq "cmake"} {
+                xinstall -d ${destroot}${llvm_dir}/lib/cmake
+                foreach c [glob -nocomplain -directory ${f} *] {
+                    if {[file tail ${c}] ne "clang"} {
+                        file copy ${c} ${destroot}${llvm_dir}/lib/cmake/
+                    }
+                }
+            } else {
+                file copy ${f} ${destroot}${llvm_dir}/lib/
+            }
+        }
+    }
+
+    # On 10.5 PowerPC, code using LLVM also needs: 64-bit atomics (GCC 15's
+    # libatomic), newer libc calls (legacy-support: strnlen, clonefile,
+    # pthread_setname_np) and __builtin_available's runtime check
+    # (libLLVMPPCDarwinSupport.a, until compiler-rt builds). Not CoreFoundation:
+    # on 10.5 it loads Apple's libstdc++, which clashes with GCC 15's.
+    set f [open ${destroot}${llvm_dir}/lib/cmake/llvm/LLVMConfig.cmake a]
+    puts $f ""
+    puts $f "# Darwin PowerPC (Mac OS X 10.5): link support LLVM's code relies on."
+    puts $f "if(TARGET LLVMSupport)"
+    puts $f "  set_property(TARGET LLVMSupport APPEND PROPERTY INTERFACE_LINK_LIBRARIES"
+    puts $f "    \"${llvm_dir}/lib/libLLVMPPCDarwinSupport.a\""
+    puts $f "    \"${prefix}/lib/libMacportsLegacySupport.a\""
+    puts $f "    \"${prefix}/lib/gcc15/libatomic.a\")"
+    puts $f "endif()"
+    close $f
+}

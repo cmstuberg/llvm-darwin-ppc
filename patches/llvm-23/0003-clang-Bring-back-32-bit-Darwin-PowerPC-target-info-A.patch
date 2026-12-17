@@ -1,0 +1,174 @@
+From 1e04c2287f7fda420f3b77b83821daef5671429f Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:45 -0700
+Subject: [PATCH 03/14] [clang] Bring back 32-bit Darwin PowerPC (target info,
+ ABI, driver)
+
+- DarwinPPC32TargetInfo (removed in 2025 as dead code): 4-byte bool,
+  word-aligned long long and double with AIX-style "power" record
+  alignment, IBM double-double long double, char* va_list
+- Darwin PPC32 codegen reuses AIXABIInfo (same PowerOpen argument rules:
+  aggregates byval in 4-byte slots, returned via hidden pointer)
+- Driver: -arch ppc/ppc750/ppc7400/ppc970... map to a powerpc triple and
+  the matching -mcpu
+
+clang -arch ppc7400 -isysroot MacOSX10.5.sdk -S hello.c now produces PIC
+code that Apple's as and ld64 on 10.5.8 turn into a working binary.
+---
+ clang/lib/Basic/Targets.cpp            |  2 ++
+ clang/lib/Basic/Targets/PPC.h          | 24 ++++++++++++++++++++++++
+ clang/lib/CodeGen/CodeGenModule.cpp    |  2 ++
+ clang/lib/CodeGen/TargetInfo.h         |  3 +++
+ clang/lib/CodeGen/Targets/PPC.cpp      | 25 +++++++++++++++++++++++++
+ clang/lib/Driver/ToolChains/Darwin.cpp | 10 +++++++++-
+ 6 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+index 8c01cfca8ccb..072db0bb0c0c 100644
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -368,6 +368,8 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+     }
+ 
+   case llvm::Triple::ppc:
++    if (Triple.isOSDarwin())
++      return std::make_unique<DarwinPPC32TargetInfo>(Triple, Opts);
+     switch (os) {
+     case llvm::Triple::Linux:
+       return std::make_unique<LinuxTargetInfo<PPC32TargetInfo>>(Triple, Opts);
+diff --git a/clang/lib/Basic/Targets/PPC.h b/clang/lib/Basic/Targets/PPC.h
+index 22880e5a04a3..efb5ace7bf65 100644
+--- a/clang/lib/Basic/Targets/PPC.h
++++ b/clang/lib/Basic/Targets/PPC.h
+@@ -510,6 +510,30 @@ public:
+   }
+ };
+ 
++/// 32-bit Darwin (Mac OS X 10.x on PowerPC), as Apple's GCC 4.0/4.2 lays it
++/// out: 4-byte bool, "power" alignment (long long and double members are
++/// word aligned; a leading double raises the record to 8), 128-bit IBM
++/// double-double long double, and a char* va_list.
++class LLVM_LIBRARY_VISIBILITY DarwinPPC32TargetInfo
++    : public DarwinTargetInfo<PPC32TargetInfo> {
++public:
++  DarwinPPC32TargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts)
++      : DarwinTargetInfo<PPC32TargetInfo>(Triple, Opts) {
++    HasAlignMac68kSupport = true;
++    BoolWidth = BoolAlign = 32; // XXX support -mone-byte-bool?
++    PtrDiffType = SignedInt;    // for http://llvm.org/bugs/show_bug.cgi?id=15726
++    LongLongAlign = 32;
++    DoubleAlign = 32;
++    resetDataLayout();
++  }
++
++  bool defaultsToAIXPowerAlignment() const override { return true; }
++
++  BuiltinVaListKind getBuiltinVaListKind() const override {
++    return TargetInfo::CharPtrBuiltinVaList;
++  }
++};
++
+ class LLVM_LIBRARY_VISIBILITY AIXPPC32TargetInfo :
+   public AIXTargetInfo<PPC32TargetInfo> {
+ public:
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+index a910e5e0c0fe..f1a90048b9ec 100644
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -189,6 +189,8 @@ createTargetCodeGenInfo(CodeGenModule &CGM) {
+   case llvm::Triple::ppc: {
+     if (Triple.isOSAIX())
+       return createAIXTargetCodeGenInfo(CGM, /*Is64Bit=*/false);
++    if (Triple.isOSDarwin())
++      return createDarwinPPC32TargetCodeGenInfo(CGM);
+ 
+     bool IsSoftFloat =
+         CodeGenOpts.FloatABI == "soft" || Target.hasFeature("spe");
+diff --git a/clang/lib/CodeGen/TargetInfo.h b/clang/lib/CodeGen/TargetInfo.h
+index 9405cf0124b2..1ecc86a00506 100644
+--- a/clang/lib/CodeGen/TargetInfo.h
++++ b/clang/lib/CodeGen/TargetInfo.h
+@@ -546,6 +546,9 @@ enum class PPC64_SVR4_ABIKind {
+ std::unique_ptr<TargetCodeGenInfo>
+ createAIXTargetCodeGenInfo(CodeGenModule &CGM, bool Is64Bit);
+ 
++std::unique_ptr<TargetCodeGenInfo>
++createDarwinPPC32TargetCodeGenInfo(CodeGenModule &CGM);
++
+ std::unique_ptr<TargetCodeGenInfo>
+ createPPC32TargetCodeGenInfo(CodeGenModule &CGM, bool SoftFloatABI);
+ 
+diff --git a/clang/lib/CodeGen/Targets/PPC.cpp b/clang/lib/CodeGen/Targets/PPC.cpp
+index ab069bfbd1b5..2e38c45bbf9f 100644
+--- a/clang/lib/CodeGen/Targets/PPC.cpp
++++ b/clang/lib/CodeGen/Targets/PPC.cpp
+@@ -295,6 +295,26 @@ RValue AIXABIInfo::EmitVAArg(CodeGenFunction &CGF, Address VAListAddr,
+                           SlotSize, /*AllowHigher*/ true, Slot);
+ }
+ 
++namespace {
++/// 32-bit Darwin (Mac OS X on PowerPC).  Argument passing follows the same
++/// PowerOpen rules as 32-bit AIX: aggregates are returned through a hidden
++/// pointer and passed by value in 4-byte slots, and va_list is a char*.
++class DarwinPPC32TargetCodeGenInfo : public TargetCodeGenInfo {
++public:
++  DarwinPPC32TargetCodeGenInfo(CodeGen::CodeGenTypes &CGT)
++      : TargetCodeGenInfo(std::make_unique<AIXABIInfo>(CGT, /*Is64Bit=*/false)) {
++  }
++  int getDwarfEHStackPointer(CodeGen::CodeGenModule &M) const override {
++    return 1; // r1 is the dedicated stack pointer
++  }
++  bool initDwarfEHRegSizeTable(CodeGen::CodeGenFunction &CGF,
++                               llvm::Value *Address) const override {
++    return PPC_initDwarfEHRegSizeTable(CGF, Address, /*Is64Bit=*/false,
++                                       /*IsAIX=*/false);
++  }
++};
++} // namespace
++
+ bool AIXTargetCodeGenInfo::initDwarfEHRegSizeTable(
+     CodeGen::CodeGenFunction &CGF, llvm::Value *Address) const {
+   return PPC_initDwarfEHRegSizeTable(CGF, Address, Is64Bit, /*IsAIX*/ true);
+@@ -1070,6 +1090,11 @@ CodeGen::createAIXTargetCodeGenInfo(CodeGenModule &CGM, bool Is64Bit) {
+   return std::make_unique<AIXTargetCodeGenInfo>(CGM.getTypes(), Is64Bit);
+ }
+ 
++std::unique_ptr<TargetCodeGenInfo>
++CodeGen::createDarwinPPC32TargetCodeGenInfo(CodeGenModule &CGM) {
++  return std::make_unique<DarwinPPC32TargetCodeGenInfo>(CGM.getTypes());
++}
++
+ std::unique_ptr<TargetCodeGenInfo>
+ CodeGen::createPPC32TargetCodeGenInfo(CodeGenModule &CGM, bool SoftFloatABI) {
+   bool RetSmallStructInRegABI = PPC32TargetCodeGenInfo::isStructReturnInRegABI(
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+index a729fb4fc1a4..2bec6e938316 100644
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -59,6 +59,10 @@ llvm::Triple::ArchType darwin::getArchTypeForMachOArchName(StringRef Str) {
+       .Cases({"pentium", "pentpro", "pentIIm3", "pentIIm5", "pentium4"},
+              llvm::Triple::x86)
+       .Cases({"x86_64", "x86_64h"}, llvm::Triple::x86_64)
++      // 32-bit PowerPC (Mac OS X 10.5 and earlier).
++      .Cases({"ppc", "ppc601", "ppc603", "ppc604", "ppc604e"},
++             llvm::Triple::ppc)
++      .Cases({"ppc750", "ppc7400", "ppc7450", "ppc970"}, llvm::Triple::ppc)
+       // This is derived from the driver.
+       .Cases({"arm", "armv4t", "armv5", "armv6", "armv6m"}, llvm::Triple::arm)
+       .Cases({"armv7", "armv7em", "armv7k", "armv7m"}, llvm::Triple::arm)
+@@ -80,7 +84,11 @@ void darwin::setTripleTypeForMachOArchName(llvm::Triple &T, StringRef Str,
+   const llvm::Triple::ArchType Arch = getArchTypeForMachOArchName(Str);
+   llvm::ARM::ArchKind ArchKind = llvm::ARM::parseArch(Str);
+   T.setArch(Arch);
+-  if (Arch != llvm::Triple::UnknownArch)
++  // The PowerPC Mach-O names (ppc7400, ppc970, ...) pick a CPU, not an
++  // architecture the triple parser knows: keep the triple at "powerpc".
++  if (Arch == llvm::Triple::ppc)
++    T.setArchName("powerpc");
++  else if (Arch != llvm::Triple::UnknownArch)
+     T.setArchName(Str);
+ 
+   // Standalone/bare metal compiles often unintentionally come out as
+-- 
+2.50.1 (Apple Git-155)
+

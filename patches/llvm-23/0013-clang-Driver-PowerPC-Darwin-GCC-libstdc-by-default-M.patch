@@ -1,0 +1,156 @@
+From 005f4f31588dc260ed1dcc6ef7adc19ebb468b5d Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:53 -0700
+Subject: [PATCH 13/14] [clang][Driver] PowerPC Darwin: GCC libstdc++ by
+ default; MacPorts names
+
+* Default to libstdc++ on PowerPC Darwin (there is no libc++ on 10.5).
+* A clang running natively on PowerPC Darwin uses the libstdc++ headers
+  and library of a modern GCC (CLANG_PPC_DARWIN_GCC_PREFIX, default
+  /opt/local, and CLANG_PPC_DARWIN_GCC_VERSION, default 15) instead of
+  Apple's libstdc++ 4.0, so its C++ mixes with what that GCC builds.
+  Without it, the SDK's usr/include/c++/4.0.0 headers are used.
+  Cross compilers are unaffected.
+* Recognise package-manager program names such as clang++-mp-23 as C++.
+---
+ clang/CMakeLists.txt                      |  5 +++
+ clang/include/clang/Config/config.h.cmake |  4 ++
+ clang/lib/Driver/ToolChain.cpp            |  7 ++++
+ clang/lib/Driver/ToolChains/Darwin.cpp    | 46 +++++++++++++++++++++++
+ 4 files changed, 62 insertions(+)
+
+diff --git a/clang/CMakeLists.txt b/clang/CMakeLists.txt
+index 89f584c5dcea..3bbcf92bf415 100644
+--- a/clang/CMakeLists.txt
++++ b/clang/CMakeLists.txt
+@@ -220,6 +220,11 @@ if( CLANG_HAVE_DLFCN_H )
+   cmake_pop_check_state()
+ endif()
+ 
++set(CLANG_PPC_DARWIN_GCC_PREFIX "/opt/local" CACHE STRING
++  "PowerPC Darwin: prefix of the GCC whose libstdc++ a native clang uses")
++set(CLANG_PPC_DARWIN_GCC_VERSION "15" CACHE STRING
++  "PowerPC Darwin: major version of that GCC (include/gcc<N>/c++)")
++
+ set(CLANG_RESOURCE_DIR "" CACHE STRING
+   "Relative directory from the Clang binary to its resource files.")
+ 
+diff --git a/clang/include/clang/Config/config.h.cmake b/clang/include/clang/Config/config.h.cmake
+index 11b4096726f6..5bcfa056c775 100644
+--- a/clang/include/clang/Config/config.h.cmake
++++ b/clang/include/clang/Config/config.h.cmake
+@@ -95,4 +95,8 @@
+ /* Enable the experimental new constant interpreter by default */
+ #cmakedefine01 CLANG_USE_EXPERIMENTAL_CONST_INTERP
+ 
++/* PowerPC Darwin: the GCC whose libstdc++ a natively running clang uses */
++#define CLANG_PPC_DARWIN_GCC_PREFIX "${CLANG_PPC_DARWIN_GCC_PREFIX}"
++#define CLANG_PPC_DARWIN_GCC_VERSION "${CLANG_PPC_DARWIN_GCC_VERSION}"
++
+ #endif
+diff --git a/clang/lib/Driver/ToolChain.cpp b/clang/lib/Driver/ToolChain.cpp
+index f894a0635de1..d6af3a767285 100644
+--- a/clang/lib/Driver/ToolChain.cpp
++++ b/clang/lib/Driver/ToolChain.cpp
+@@ -644,6 +644,13 @@ static const DriverSuffix *parseDriverSuffix(StringRef ProgName, size_t &Pos) {
+     ProgName = ProgName.slice(0, ProgName.rfind('-'));
+     DS = FindDriverSuffix(ProgName, Pos);
+   }
++
++  if (!DS) {
++    // And once more, for package-manager names with a tag and a version:
++    // clang++-mp-23 (MacPorts) -> clang++-mp -> clang++
++    ProgName = ProgName.slice(0, ProgName.rfind('-'));
++    DS = FindDriverSuffix(ProgName, Pos);
++  }
+   return DS;
+ }
+ 
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+index 662a1051a422..9a8acfab8c04 100644
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -24,6 +24,7 @@
+ #include "llvm/Support/Threading.h"
+ #include "llvm/Support/VirtualFileSystem.h"
+ #include "llvm/TargetParser/TargetParser.h"
++#include "llvm/TargetParser/Host.h"
+ #include "llvm/TargetParser/Triple.h"
+ #include <cstdlib> // ::getenv
+ 
+@@ -1034,6 +1035,9 @@ types::ID MachO::LookupTypeForExtension(StringRef Ext) const {
+ bool MachO::HasNativeLLVMSupport() const { return true; }
+ 
+ ToolChain::CXXStdlibType Darwin::GetDefaultCXXStdlibType() const {
++  // PowerPC Darwin (10.5 and earlier) has no libc++.
++  if (getTriple().isPPC())
++    return ToolChain::CST_Libstdcxx;
+   // Always use libc++ by default
+   return ToolChain::CST_Libcxx;
+ }
+@@ -3043,6 +3047,30 @@ void AppleMachO::AddGnuCPlusPlusIncludePaths(
+     const llvm::opt::ArgList &DriverArgs,
+     llvm::opt::ArgStringList &CC1Args) const {}
+ 
++// PowerPC Darwin (10.5): a clang running natively on the Mac uses the
++// libstdc++ of a modern GCC (MacPorts gcc15 by default) rather than Apple's
++// libstdc++ 4.0, so its C++ code mixes freely with what that GCC builds.
++// Returns "<prefix>/include/gcc<N>" if this applies, else "".
++static std::string ppcDarwinGCCIncludeRoot(llvm::vfs::FileSystem &VFS,
++                                           const llvm::Triple &Target) {
++  if (!Target.isPPC() || !Target.isOSDarwin())
++    return "";
++  if (!llvm::Triple(llvm::sys::getProcessTriple()).isPPC())
++    return ""; // cross compiling: the caller supplies its own paths
++  std::string Root = std::string(CLANG_PPC_DARWIN_GCC_PREFIX) + "/include/gcc" +
++                     CLANG_PPC_DARWIN_GCC_VERSION;
++  return VFS.exists(Root + "/c++") ? Root : "";
++}
++
++static std::string ppcDarwinGCCLibstdcxx(llvm::vfs::FileSystem &VFS,
++                                         const llvm::Triple &Target) {
++  if (ppcDarwinGCCIncludeRoot(VFS, Target).empty())
++    return "";
++  std::string Lib =
++      std::string(CLANG_PPC_DARWIN_GCC_PREFIX) + "/lib/libgcc/libstdc++.6.dylib";
++  return VFS.exists(Lib) ? Lib : "";
++}
++
+ void DarwinClang::AddGnuCPlusPlusIncludePaths(
+     const llvm::opt::ArgList &DriverArgs,
+     llvm::opt::ArgStringList &CC1Args) const {
+@@ -3079,6 +3107,19 @@ void DarwinClang::AddGnuCPlusPlusIncludePaths(
+         AddGnuCPlusPlusIncludePaths(DriverArgs, CC1Args, UsrIncludeCxx, "4.2.1",
+                                     "arm64-apple-darwin10", "");
+     break;
++
++  case llvm::Triple::ppc: {
++    std::string Root = ppcDarwinGCCIncludeRoot(getVFS(), getTriple());
++    if (!Root.empty())
++      IsBaseFound = AddGnuCPlusPlusIncludePaths(
++          DriverArgs, CC1Args, llvm::SmallString<128>(Root), "c++",
++          "powerpc-apple-darwin9", "");
++    else
++      IsBaseFound = AddGnuCPlusPlusIncludePaths(
++          DriverArgs, CC1Args, UsrIncludeCxx, "4.0.0", "powerpc-apple-darwin9",
++          "");
++    break;
++  }
+   }
+ 
+   if (!IsBaseFound) {
+@@ -3098,6 +3139,11 @@ void AppleMachO::AddCXXStdlibLibArgs(const ArgList &Args,
+     break;
+ 
+   case ToolChain::CST_Libstdcxx:
++    if (std::string Lib = ppcDarwinGCCLibstdcxx(getVFS(), getTriple());
++        !Lib.empty()) {
++      CmdArgs.push_back(Args.MakeArgString(Lib));
++      return;
++    }
+     // Unfortunately, -lstdc++ doesn't always exist in the standard search path;
+     // it was previously found in the gcc lib dir. However, for all the Darwin
+     // platforms we care about it was -lstdc++.6, so we search for that
+-- 
+2.50.1 (Apple Git-155)
+
