@@ -1,0 +1,263 @@
+From 4273eb321a9fe59b959e1195f9053991786f3d87 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:48 -0700
+Subject: [PATCH 07/25] [PowerPC][Darwin] Fix stack-passed bool args; let LLVM
+ build for a ppc host
+
+Found by cross-building LLVM itself for powerpc-apple-darwin9:
+
+- LowerFormalArguments_Darwin made a zero-size stack object for an i1
+  argument past r10 (1 bit / 8), and LowerCall_Darwin stored it as one
+  byte at the start of its slot. A bool takes a whole zero-extended word,
+  as GCC passes it; load and store the word. ABI check: 4 new cases.
+- 4-byte bool (Darwin PowerPC) broke size assumptions: Bitfields picks a
+  storage type of sizeof(bool); MCFragment's align/prefalign EmitNops and
+  TrieNode::IsSubtrie use uint8_t.
+- Unix/Threading.inc: pthread/qos.h only when it exists (10.10+).
+- ppc-darwin: ppc-clang/ppc-clang++ wrappers (GCC 15 libstdc++ headers, a
+  fixincludes-style math.h overlay for the 10.5 SDK), xcc cross driver,
+  ABI generator with stack-spilled bool cases (126 cases, all pass).
+---
+ llvm/include/llvm/ADT/Bitfields.h           |  9 ++-
+ llvm/lib/Support/TrieRawHashMap.cpp         |  4 +-
+ llvm/lib/Support/Unix/Threading.inc         |  5 +-
+ llvm/lib/Target/PowerPC/PPCISelLowering.cpp | 22 ++++--
+ ppc-darwin/abi-check/gen.py                 |  5 ++
+ ppc-darwin/ppc-clang                        |  4 +-
+ ppc-darwin/ppc-clang++                      |  3 +-
+ ppc-darwin/xcc                              | 82 +++++++++++++++++++++
+ 8 files changed, 120 insertions(+), 14 deletions(-)
+ create mode 100644 ppc-darwin/xcc
+
+diff --git a/llvm/include/llvm/ADT/Bitfields.h b/llvm/include/llvm/ADT/Bitfields.h
+index be9546e9cc4c..2fa06abb607d 100644
+--- a/llvm/include/llvm/ADT/Bitfields.h
++++ b/llvm/include/llvm/ADT/Bitfields.h
+@@ -154,9 +154,12 @@ struct ResolveUnderlyingType {
+   using type = std::underlying_type_t<T>;
+ };
+ template <typename T> struct ResolveUnderlyingType<T, false> {
+-  static_assert(!std::is_same_v<T, bool> || sizeof(bool) == 1,
+-                "T being bool requires sizeof(bool) == 1.");
+-  using type = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
++  // bool is 1 byte on most hosts but 4 on Darwin PowerPC.
++  using BoolType = std::conditional_t<sizeof(bool) == 1, uint8_t,
++                   std::conditional_t<sizeof(bool) == 2, uint16_t,
++                   std::conditional_t<sizeof(bool) == 4, uint32_t, uint64_t>>>;
++  static_assert(sizeof(BoolType) == sizeof(bool), "unexpected sizeof(bool)");
++  using type = std::conditional_t<std::is_same_v<T, bool>, BoolType, T>;
+ };
+ 
+ } // namespace bitfields_details
+diff --git a/llvm/lib/Support/TrieRawHashMap.cpp b/llvm/lib/Support/TrieRawHashMap.cpp
+index 2719ab5b315e..7287015ff315 100644
+--- a/llvm/lib/Support/TrieRawHashMap.cpp
++++ b/llvm/lib/Support/TrieRawHashMap.cpp
+@@ -22,7 +22,9 @@ using namespace llvm;
+ 
+ namespace {
+ struct TrieNode {
+-  const bool IsSubtrie = false;
++  // uint8_t, not bool: TrieContentBaseSize assumes a one-byte flag, and bool
++  // is 4 bytes on Darwin PowerPC.
++  const uint8_t IsSubtrie = false;
+ 
+   TrieNode(bool IsSubtrie) : IsSubtrie(IsSubtrie) {}
+ 
+diff --git a/llvm/lib/Support/Unix/Threading.inc b/llvm/lib/Support/Unix/Threading.inc
+index a009a3db2b42..7f39629ff93f 100644
+--- a/llvm/lib/Support/Unix/Threading.inc
++++ b/llvm/lib/Support/Unix/Threading.inc
+@@ -22,7 +22,10 @@
+ #if defined(__APPLE__)
+ #include <mach/mach_init.h>
+ #include <mach/mach_port.h>
++#if __has_include(<pthread/qos.h>) // Mac OS X 10.10 and later
+ #include <pthread/qos.h>
++#define LLVM_HAVE_PTHREAD_QOS 1
++#endif
+ #include <sys/sysctl.h>
+ #include <sys/types.h>
+ #endif
+@@ -285,7 +288,7 @@ SetThreadPriorityResult llvm::set_thread_priority(ThreadPriority Priority) {
+              &priority)
+              ? SetThreadPriorityResult::SUCCESS
+              : SetThreadPriorityResult::FAILURE;
+-#elif defined(__APPLE__)
++#elif defined(__APPLE__) && defined(LLVM_HAVE_PTHREAD_QOS)
+   // https://developer.apple.com/documentation/apple-silicon/tuning-your-code-s-performance-for-apple-silicon
+   //
+   // Background - Applies to work that isn’t visible to the user and may take
+diff --git a/llvm/lib/Target/PowerPC/PPCISelLowering.cpp b/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
+index 523f5921dfe6..d86cd6c62a49 100644
+--- a/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
++++ b/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
+@@ -5036,10 +5036,18 @@ SDValue PPCTargetLowering::LowerFormalArguments_Darwin(
+     // We need to load the argument to a virtual register if we determined above
+     // that we ran out of physical registers of the appropriate type.
+     if (needsLoad) {
+-      int FI = MFI.CreateFixedObject(ObjSize, CurArgOffset + (ArgSize - ObjSize),
+-                                     isImmutable);
+-      SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
+-      ArgVal = DAG.getLoad(ObjectVT, dl, Chain, FIN, MachinePointerInfo());
++      if (ObjectVT == MVT::i1) {
++        // A bool occupies a whole word in the parameter area (zero-extended).
++        int FI = MFI.CreateFixedObject(PtrByteSize, CurArgOffset, isImmutable);
++        SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
++        ArgVal = DAG.getLoad(MVT::i32, dl, Chain, FIN, MachinePointerInfo());
++        ArgVal = DAG.getNode(ISD::TRUNCATE, dl, MVT::i1, ArgVal);
++      } else {
++        int FI = MFI.CreateFixedObject(
++            ObjSize, CurArgOffset + (ArgSize - ObjSize), isImmutable);
++        SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
++        ArgVal = DAG.getLoad(ObjectVT, dl, Chain, FIN, MachinePointerInfo());
++      }
+     }
+ 
+     InVals.push_back(ArgVal);
+@@ -7964,10 +7972,10 @@ SDValue PPCTargetLowering::LowerCall_Darwin(
+       llvm_unreachable("Unexpected ValueType for argument!");
+     case MVT::i1:
+     case MVT::i32:
++      // A bool fills a whole word, in a register or in the parameter area.
++      if (Arg.getValueType() == MVT::i1)
++        Arg = DAG.getNode(ISD::ZERO_EXTEND, dl, PtrVT, Arg);
+       if (GPR_idx != NumGPRs) {
+-        if (Arg.getValueType() == MVT::i1)
+-          Arg = DAG.getNode(ISD::ZERO_EXTEND, dl, PtrVT, Arg);
+-
+         RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Arg));
+       } else {
+         LowerMemOpCallTo(DAG, MF, Chain, Arg, PtrOff, SPDiff, ArgOffset,
+diff --git a/ppc-darwin/abi-check/gen.py b/ppc-darwin/abi-check/gen.py
+index 54bc46cc83e0..028c425e6bf8 100644
+--- a/ppc-darwin/abi-check/gen.py
++++ b/ppc-darwin/abi-check/gen.py
+@@ -134,6 +134,11 @@ cases.append(("fpint", "int", ["double", "int", "double", "int", "double",
+                                "int", "double", "int", "double", "int"], None))
+ cases.append(("ldmix", "int", ["int", "long double", "int", "long double",
+                                "double", "long double"], None))
++# 2b. bools that spill to the parameter area (a whole zero-extended word each)
++cases.append(("boolspill0", "int", ["int"] * 8 + ["_Bool", "int", "_Bool"], None))
++cases.append(("boolspill1", "int", ["long long"] * 4 + ["_Bool"] * 3, None))
++cases.append(("boolspill2", "int", ["double"] * 14 + ["_Bool", "double", "_Bool"], None))
++cases.append(("boolspill3", "int", ["int"] * 7 + ["long long", "_Bool", "short", "_Bool"], None))
+ # 3. structs by value, alone and mixed
+ for s in SPOOL:
+     cases.append((f"by_{s}", "int", [f"struct {s}"], None))
+diff --git a/ppc-darwin/ppc-clang b/ppc-darwin/ppc-clang
+index 709480fa6b7a..b27033c0f730 100644
+--- a/ppc-darwin/ppc-clang
++++ b/ppc-darwin/ppc-clang
+@@ -1,6 +1,8 @@
+ #!/bin/sh
+ # Cross clang for Mac OS X 10.5 PowerPC (revived Darwin PPC backend).
+ # Default slice is G4; pass -arch ppc970 (or ppc750) to override.
++# $H/fixed holds SDK headers corrected the way GCC fixincludes corrects them
++# (architecture/ppc/math.h hides llrint/llround under __STRICT_ANSI__).
+ H=$HOME/llvm-ppc
+ case " $* " in *" -arch "*) ARCH= ;; *) ARCH="-arch ppc7400" ;; esac
+-exec "$H/build/bin/clang" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" "$@"
++exec "$H/build/bin/clang" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" -isystem "$H/fixed" "$@"
+diff --git a/ppc-darwin/ppc-clang++ b/ppc-darwin/ppc-clang++
+index 818f89fa24a5..7d299c1c30fa 100644
+--- a/ppc-darwin/ppc-clang++
++++ b/ppc-darwin/ppc-clang++
+@@ -6,4 +6,5 @@ H=$HOME/llvm-ppc
+ C=$H/gcc15/c++
+ case " $* " in *" -arch "*) ARCH= ;; *) ARCH="-arch ppc7400" ;; esac
+ exec "$H/build/bin/clang++" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" \
+-  -stdlib=libstdc++ -nostdinc++ -isystem "$C" -isystem "$C/powerpc-apple-darwin9" -isystem "$C/backward" "$@"
++  -stdlib=libstdc++ -nostdinc++ -isystem "$C" -isystem "$C/powerpc-apple-darwin9" -isystem "$C/backward" \
++  -isystem "$H/fixed" "$@"   # after libstdc++: its <cmath> uses #include_next <math.h>
+diff --git a/ppc-darwin/xcc b/ppc-darwin/xcc
+new file mode 100644
+index 000000000000..53988d324543
+--- /dev/null
++++ b/ppc-darwin/xcc
+@@ -0,0 +1,82 @@
++#!/bin/bash
++# Cross compiler driver for building PowerPC Mac OS X 10.5 programs on the mini.
++#
++# Compiles here with the revived clang (ppc-clang / ppc-clang++). Link steps are
++# not run here (there is no PowerPC Mach-O linker on the mini): each one is
++# recorded as a shell script under $XCC_BUILD/.xcc-links/ and a placeholder
++# output is written, so the build can go on. xlink-on-quad.sh then copies the
++# build tree to the quad and runs the recorded links there with GCC 15
++# (g++-mp-15) and ld64-97.
++#
++#   XCC_BUILD=/path/to/build CC=xcc CXX=xc++   (xc++ is a symlink to this script)
++set -e
++H=$HOME/llvm-ppc
++B=${XCC_BUILD:?set XCC_BUILD to the build directory}
++SDK_HERE=$H/sdk/MacOSX10.5.sdk
++SDK_THERE=/Developer/SDKs/MacOSX10.5.sdk
++
++case $(basename "$0") in
++  xc++) local_cc=$H/bin/ppc-clang++; remote_cc=/opt/local/bin/g++-mp-15 ;;
++  *)    local_cc=$H/bin/ppc-clang;   remote_cc=/opt/local/bin/gcc-mp-15 ;;
++esac
++
++# Compile, preprocess, query: all local.
++for a in "$@"; do
++  case $a in
++    -c|-S|-E|-M|-MM|-fsyntax-only|--version|-dumpversion|-dumpmachine|-print-*|-###)
++      exec "$local_cc" -I"$H/legacy/LegacySupport" "$@" ;;
++  esac
++done
++
++rel=${PWD#$B}
++[ "$rel" = "$PWD" ] && { echo "xcc: links must run inside $B" >&2; exit 1; }
++
++# Rewrite the link line for the quad: drop clang-only flags, map paths. Paths
++# under $B stay relative to the build root, which the quad mirrors as $XCC_ROOT.
++args=()
++out=
++skip=
++prev=
++for a in "$@"; do
++  if [ -n "$skip" ]; then skip=; continue; fi
++  case $a in
++    -arch) skip=1; continue ;;
++    -stdlib=*|-nostdinc++) continue ;;
++  esac
++  [ "$prev" = -o ] && out=$a
++  case $a in
++    @*)  # ninja deletes response files after the command: keep a copy
++      rsp=${a#@}; case $rsp in /*) ;; *) rsp=$PWD/$rsp ;; esac
++      mkdir -p "$B/.xcc-links/rsp"
++      keep=$B/.xcc-links/rsp/$(echo "${rsp#$B/}" | tr / _)
++      sed -e "s|$SDK_HERE|$SDK_THERE|g" -e "s|$B/||g" "$rsp" > "$keep"
++      a="@\$XCC_ROOT/${keep#$B/}" ;;
++  esac
++  a=${a//$SDK_HERE/$SDK_THERE}
++  a=${a//$B/\$XCC_ROOT}
++  args+=("$a")
++  prev=$a
++done
++[ -z "$out" ] && { echo "xcc: link without -o" >&2; exit 1; }
++
++case $out in /*) o=$out ;; *) o=$PWD/$out ;; esac
++name=${o#$B/}
++mkdir -p "$B/.xcc-links"
++script=$B/.xcc-links/$(echo "$name" | tr / _).sh
++{
++  echo "# link for $name"
++  echo "cd \"\$XCC_ROOT$rel\" || exit 1"
++  printf "%s" "$remote_cc"
++  for a in "${args[@]}"; do
++    case $a in
++      *'$XCC_ROOT'*) printf ' "%s"' "$a" ;;
++      *) printf " '%s'" "${a//\'/\'\\\'\'}" ;;
++    esac
++  done
++  printf " %s\n" "/opt/local/lib/libMacportsLegacySupport.a /opt/local/lib/gcc15/libatomic.a"
++} > "$script"
++
++# Placeholder so ninja carries on; the real file comes back from the quad.
++mkdir -p "$(dirname "$o")"
++: > "$o"
++exit 0
+-- 
+2.50.1 (Apple Git-155)
+

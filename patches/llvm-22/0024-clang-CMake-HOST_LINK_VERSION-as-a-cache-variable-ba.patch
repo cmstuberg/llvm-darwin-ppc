@@ -1,0 +1,37 @@
+From 6aff42e2a3688266d23022b166a28717011e5a9a Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:53:14 -0700
+Subject: [PATCH 24/25] [clang][CMake] HOST_LINK_VERSION as a cache variable
+ (backport from LLVM 23)
+
+LLVM 22 always measured the build machine's linker; a host compiler cross-built for Mac OS X 10.5 must say ld64 97, or the driver passes options ld64-97 lacks (-lto_library).
+---
+ clang/CMakeLists.txt | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/clang/CMakeLists.txt b/clang/CMakeLists.txt
+index 2ee4f699fbc9..4b9ea0f84b2d 100644
+--- a/clang/CMakeLists.txt
++++ b/clang/CMakeLists.txt
+@@ -373,10 +373,15 @@ if (LLVM_COMPILER_IS_GCC_COMPATIBLE)
+   endif ()
+ endif ()
+ 
+-# Determine HOST_LINK_VERSION on Darwin.
+-set(HOST_LINK_VERSION)
+-if (APPLE AND NOT CMAKE_LINKER MATCHES ".*lld.*")
++# Determine HOST_LINK_VERSION on Darwin. (A cache variable, as in LLVM 23, so
++# a cross-built host compiler can name the target host's linker, e.g. 97 for
++# ld64 on Mac OS X 10.5.)
++set(HOST_LINK_VERSION "" CACHE STRING "Host linker version on Darwin")
++if (APPLE AND NOT HOST_LINK_VERSION AND NOT CMAKE_LINKER MATCHES ".*lld.*")
+   get_darwin_linker_version(HOST_LINK_VERSION)
++  set(HOST_LINK_VERSION "${HOST_LINK_VERSION}" CACHE STRING "Host linker version on Darwin" FORCE)
++endif()
++if (HOST_LINK_VERSION)
+   message(STATUS "Host linker version: ${HOST_LINK_VERSION}")
+ endif()
+ 
+-- 
+2.50.1 (Apple Git-155)
+

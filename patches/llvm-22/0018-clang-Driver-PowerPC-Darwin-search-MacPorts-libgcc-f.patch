@@ -1,0 +1,38 @@
+From 5cd7062c1bee6ee608b014be9dee8f6af0c75904 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:18:29 -0700
+Subject: [PATCH 18/25] [clang][Driver] PowerPC Darwin: search MacPorts libgcc
+ folder at link time
+
+Run natively, link with -L<prefix>/lib/libgcc after user -L paths, so -latomic (added by MacPorts legacysupport on PowerPC), libgomp and friends resolve as they do for GCC.
+---
+ clang/lib/Driver/ToolChains/Darwin.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+index dd3a9a297baf..4240d96b50b6 100644
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -691,6 +691,19 @@ void darwin::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+ 
+   Args.AddAllArgs(CmdArgs, options::OPT_L);
+ 
++  // PowerPC Darwin, run natively: also search MacPorts' GCC runtime folder
++  // (libstdc++, libgcc_s, libatomic, libgomp), as GCC finds them, after any -L
++  // given on the command line. MacPorts adds -latomic for PowerPC builds.
++  {
++    const llvm::Triple &T = getToolChain().getTriple();
++    if (T.isPPC() && T.isOSDarwin() &&
++        llvm::Triple(llvm::sys::getProcessTriple()).isPPC()) {
++      std::string Dir = std::string(CLANG_PPC_DARWIN_GCC_PREFIX) + "/lib/libgcc";
++      if (getToolChain().getVFS().exists(Dir))
++        CmdArgs.push_back(Args.MakeArgString("-L" + Dir));
++    }
++  }
++
+   AddLinkerInputs(getToolChain(), Inputs, Args, CmdArgs, JA);
+   // Build the input file for -filelist (list of linker input files) in case we
+   // need it later
+-- 
+2.50.1 (Apple Git-155)
+

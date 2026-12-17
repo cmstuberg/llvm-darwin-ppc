@@ -1,0 +1,1426 @@
+From 819e69069abaee274692e42608bebdc890738c17 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:44 -0700
+Subject: [PATCH 02/25] [PowerPC] Bring back 32-bit Darwin code generation
+ (Mach-O, cctools asm)
+
+Re-applies what LLVM removed in 2018-2021, adapted to LLVM 23:
+- Mach-O object lowering, dynamic-no-pic default, small code model,
+  64-bit Darwin rejected; Darwin data layout (i64/f64 power alignment)
+- PPCDarwinMCAsmInfo: ha16()/lo16() specifiers, ';' comments, r3 names
+- PPCDarwinAsmPrinter: .machine, non-lazy pointers, subsections_via_symbols
+- Non-lazy-pointer operand flags through global address and MC lowering
+- LowerFormalArguments_Darwin / LowerCall_Darwin from LLVM 10/11
+- Darwin frame: 24-byte linkage area shared with AIX, 224-byte red zone,
+  AIX32 callee-saved sets (r13-r31, f14-f31, cr2-4, v20-v31)
+- No .macosx_version_min, and (for now) no CFI or debug info, since
+  Apple's PowerPC assemblers accept neither
+
+Milestone: llc output for a printf hello world assembles with
+/usr/bin/as on Mac OS X 10.5.8, links with ld64, and runs on a G5.
+---
+ llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp    |   5 +-
+ .../PowerPC/MCTargetDesc/PPCInstPrinter.cpp   |   8 +-
+ .../PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp     |  56 ++
+ .../PowerPC/MCTargetDesc/PPCMCAsmInfo.h       |  14 +
+ .../PowerPC/MCTargetDesc/PPCMCTargetDesc.cpp  |   4 +-
+ llvm/lib/Target/PowerPC/PPC.h                 |   9 +
+ llvm/lib/Target/PowerPC/PPCAsmPrinter.cpp     | 135 +++-
+ llvm/lib/Target/PowerPC/PPCFrameLowering.cpp  |  14 +-
+ llvm/lib/Target/PowerPC/PPCISelLowering.cpp   | 677 +++++++++++++++++-
+ llvm/lib/Target/PowerPC/PPCISelLowering.h     |  11 +
+ llvm/lib/Target/PowerPC/PPCInstrInfo.cpp      |   4 +
+ llvm/lib/Target/PowerPC/PPCMCInstLower.cpp    |  26 +-
+ llvm/lib/Target/PowerPC/PPCRegisterInfo.cpp   |  10 +
+ llvm/lib/Target/PowerPC/PPCTargetMachine.cpp  |  14 +
+ llvm/lib/TargetParser/TargetDataLayout.cpp    |  11 +-
+ llvm/lib/TargetParser/Triple.cpp              |   6 +
+ 16 files changed, 984 insertions(+), 20 deletions(-)
+
+diff --git a/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp b/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp
+index d96294e06d57..c9670d443acb 100644
+--- a/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp
++++ b/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp
+@@ -519,7 +519,10 @@ bool AsmPrinter::doInitialization(Module &M) {
+   // alternative is duplicated code in each of the target asm printers that
+   // use the directive, where it would need the same conditionalization
+   // anyway.
+-  if (Target.isOSBinFormatMachO() && Target.isOSDarwin()) {
++  // The cctools assemblers for PowerPC (Mac OS X 10.5 and earlier) predate
++  // the version directives, and their linker reads LC_VERSION_MIN from
++  // nowhere else, so PowerPC gets none.
++  if (Target.isOSBinFormatMachO() && Target.isOSDarwin() && !Target.isPPC()) {
+     Triple TVT(M.getDarwinTargetVariantTriple());
+     OutStreamer->emitVersionForTarget(
+         Target, M.getSDKVersion(),
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
+index 46d6093be3c1..965f39c327a8 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCInstPrinter.cpp
+@@ -611,8 +611,9 @@ void PPCInstPrinter::printTLSCall(const MCInst *MI, unsigned OpNo,
+ /// showRegistersWithPercentPrefix - Check if this register name should be
+ /// printed with a percentage symbol as prefix.
+ bool PPCInstPrinter::showRegistersWithPercentPrefix(const char *RegName) const {
++  // Apple's assembler takes bare register names (r3, f1, cr0), never %r3.
+   if ((!FullRegNamesWithPercent && !MAI.useFullRegisterNames()) ||
+-      TT.getOS() == Triple::AIX)
++      TT.getOS() == Triple::AIX || TT.isOSDarwin())
+     return false;
+ 
+   switch (RegName[0]) {
+@@ -632,7 +633,7 @@ bool PPCInstPrinter::showRegistersWithPercentPrefix(const char *RegName) const {
+ const char *
+ PPCInstPrinter::getVerboseConditionRegName(MCRegister Reg,
+                                            unsigned RegEncoding) const {
+-  if (!FullRegNames && !MAI.useFullRegisterNames())
++  if (!TT.isOSDarwin() && !FullRegNames && !MAI.useFullRegisterNames())
+     return nullptr;
+   if (Reg < PPC::CR0EQ || Reg > PPC::CR7UN)
+     return nullptr;
+@@ -652,7 +653,8 @@ PPCInstPrinter::getVerboseConditionRegName(MCRegister Reg,
+ // showRegistersWithPrefix - This method determines whether registers
+ // should be number-only or include the prefix.
+ bool PPCInstPrinter::showRegistersWithPrefix() const {
+-  return FullRegNamesWithPercent || FullRegNames || MAI.useFullRegisterNames();
++  return TT.isOSDarwin() || FullRegNamesWithPercent || FullRegNames ||
++         MAI.useFullRegisterNames();
+ }
+ 
+ void PPCInstPrinter::printOperand(const MCInst *MI, unsigned OpNo,
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
+index 1af2f9c051c0..feb43bf0eb41 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "MCTargetDesc/PPCMCAsmInfo.h"
+ #include "llvm/MC/MCExpr.h"
++#include "llvm/Support/ErrorHandling.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include "llvm/TargetParser/Triple.h"
+ 
+@@ -220,6 +221,61 @@ bool PPCELFMCAsmInfo::evaluateAsRelocatableImpl(const MCSpecifierExpr &Expr,
+   return evaluateAsRelocatable(Expr, Res, Asm);
+ }
+ 
++void PPCDarwinMCAsmInfo::anchor() {}
++
++PPCDarwinMCAsmInfo::PPCDarwinMCAsmInfo(bool is64Bit, const Triple &T) {
++  if (is64Bit)
++    CodePointerSize = CalleeSaveStackSlotSize = 8;
++  IsLittleEndian = false;
++
++  SeparatorString = "@";
++  CommentString = ";";
++
++  // FIXME: Apple's assemblers for PowerPC have no .cfi_* or .loc directives;
++  // GCC 4.0 writes __eh_frame and the DWARF sections out as data instead.
++  // Until the asm streamer can do the same, emit no unwind or debug info:
++  // C works, C++ exceptions and -g do not.
++  ExceptionsType = ExceptionHandling::None;
++
++  // We can't emit a 64-bit unit in PPC32 mode.
++  if (!is64Bit)
++    Data64bitsDirective = nullptr;
++
++  AssemblerDialect = 1; // New-Style mnemonics.
++  SupportsDebugInformation = false;
++  MinInstAlignment = 4;
++
++  // The cctools assembler shipped with Mac OS X 10.5 and earlier lacks
++  // .weak_def_can_be_hidden.
++  if (T.isMacOSX() && T.isMacOSXVersionLT(10, 6))
++    HasWeakDefCanBeHiddenDirective = false;
++}
++
++void PPCDarwinMCAsmInfo::printSpecifierExpr(raw_ostream &OS,
++                                            const MCSpecifierExpr &Expr) const {
++  switch (Expr.getSpecifier()) {
++  case PPC::S_LO:
++    OS << "lo16";
++    break;
++  case PPC::S_HI:
++    OS << "hi16";
++    break;
++  case PPC::S_HA:
++    OS << "ha16";
++    break;
++  default:
++    report_fatal_error("relocation specifier not supported on Darwin");
++  }
++  OS << '(';
++  printExpr(OS, *Expr.getSubExpr());
++  OS << ')';
++}
++
++bool PPCDarwinMCAsmInfo::evaluateAsRelocatableImpl(
++    const MCSpecifierExpr &Expr, MCValue &Res, const MCAssembler *Asm) const {
++  return evaluateAsRelocatable(Expr, Res, Asm);
++}
++
+ PPCXCOFFMCAsmInfo::PPCXCOFFMCAsmInfo(bool Is64Bit, const Triple &T) {
+   if (T.getArch() == Triple::ppc64le || T.getArch() == Triple::ppcle)
+     report_fatal_error("XCOFF is not supported for little-endian targets");
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.h b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.h
+index 6af1bd7ce1ba..24a5c954eb42 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.h
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCAsmInfo.h
+@@ -13,6 +13,7 @@
+ #ifndef LLVM_LIB_TARGET_POWERPC_MCTARGETDESC_PPCMCASMINFO_H
+ #define LLVM_LIB_TARGET_POWERPC_MCTARGETDESC_PPCMCASMINFO_H
+ 
++#include "llvm/MC/MCAsmInfoDarwin.h"
+ #include "llvm/MC/MCAsmInfoELF.h"
+ #include "llvm/MC/MCAsmInfoXCOFF.h"
+ #include "llvm/MC/MCExpr.h"
+@@ -32,6 +33,19 @@ public:
+                                  const MCAssembler *Asm) const override;
+ };
+ 
++/// Mach-O assembly for Darwin (Mac OS X on PowerPC), in the syntax of
++/// Apple's cctools assembler: ha16(sym), lo16(sym), ';' comments.
++class PPCDarwinMCAsmInfo : public MCAsmInfoDarwin {
++  virtual void anchor();
++
++public:
++  explicit PPCDarwinMCAsmInfo(bool is64Bit, const Triple &);
++  void printSpecifierExpr(raw_ostream &OS,
++                          const MCSpecifierExpr &Expr) const override;
++  bool evaluateAsRelocatableImpl(const MCSpecifierExpr &Expr, MCValue &Res,
++                                 const MCAssembler *Asm) const override;
++};
++
+ class PPCXCOFFMCAsmInfo : public MCAsmInfoXCOFF {
+ public:
+   explicit PPCXCOFFMCAsmInfo(bool is64Bit, const Triple &);
+diff --git a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCTargetDesc.cpp b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCTargetDesc.cpp
+index d856c3f055ab..4c9637aef3fe 100644
+--- a/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCTargetDesc.cpp
++++ b/llvm/lib/Target/PowerPC/MCTargetDesc/PPCMCTargetDesc.cpp
+@@ -187,7 +187,9 @@ static MCAsmInfo *createPPCMCAsmInfo(const MCRegisterInfo &MRI,
+                   TheTriple.getArch() == Triple::ppc64le);
+ 
+   MCAsmInfo *MAI;
+-  if (TheTriple.isOSBinFormatXCOFF())
++  if (TheTriple.isOSDarwin())
++    MAI = new PPCDarwinMCAsmInfo(isPPC64, TheTriple);
++  else if (TheTriple.isOSBinFormatXCOFF())
+     MAI = new PPCXCOFFMCAsmInfo(isPPC64, TheTriple);
+   else
+     MAI = new PPCELFMCAsmInfo(isPPC64, TheTriple);
+diff --git a/llvm/lib/Target/PowerPC/PPC.h b/llvm/lib/Target/PowerPC/PPC.h
+index a7cd5cde16b4..3c06c077c4e6 100644
+--- a/llvm/lib/Target/PowerPC/PPC.h
++++ b/llvm/lib/Target/PowerPC/PPC.h
+@@ -80,6 +80,7 @@ class ModulePass;
+   void initializePPCDAGToDAGISelLegacyPass(PassRegistry &);
+   void initializePPCLinuxAsmPrinterPass(PassRegistry &);
+   void initializePPCAIXAsmPrinterPass(PassRegistry &);
++  void initializePPCDarwinAsmPrinterPass(PassRegistry &);
+ 
+   extern char &PPCVSXFMAMutateID;
+ 
+@@ -201,6 +202,14 @@ class ModulePass;
+ 
+     /// MO_GOT_PCREL_FLAG = MO_PCREL_FLAG | MO_GOT_FLAG
+     MO_GOT_PCREL_FLAG,
++
++    /// Darwin: the reference is to the symbol's non-lazy pointer, not the
++    /// symbol, e.g. ha16(L_foo$non_lazy_ptr) or, with the PIC flag,
++    /// lo16(L_foo$non_lazy_ptr-L1$pb).
++    MO_NLP_HA_FLAG,
++    MO_NLP_LO_FLAG,
++    MO_NLP_PIC_HA_FLAG,
++    MO_NLP_PIC_LO_FLAG,
+   };
+   } // end namespace PPCII
+ 
+diff --git a/llvm/lib/Target/PowerPC/PPCAsmPrinter.cpp b/llvm/lib/Target/PowerPC/PPCAsmPrinter.cpp
+index 4f4982d95892..e7992004579f 100644
+--- a/llvm/lib/Target/PowerPC/PPCAsmPrinter.cpp
++++ b/llvm/lib/Target/PowerPC/PPCAsmPrinter.cpp
+@@ -239,6 +239,24 @@ public:
+   void emitInstruction(const MachineInstr *MI) override;
+ };
+ 
++/// PPCDarwinAsmPrinter - PowerPC assembly printer, customized for Darwin (Mac
++/// OS X on PowerPC, Mach-O, Apple's cctools assembler).
++class PPCDarwinAsmPrinter : public PPCAsmPrinter {
++public:
++  static char ID;
++
++  explicit PPCDarwinAsmPrinter(TargetMachine &TM,
++                               std::unique_ptr<MCStreamer> Streamer)
++      : PPCAsmPrinter(TM, std::move(Streamer), ID) {}
++
++  StringRef getPassName() const override {
++    return "Darwin PPC Assembly Printer";
++  }
++
++  bool doFinalization(Module &M) override;
++  void emitStartOfAsmFile(Module &M) override;
++};
++
+ class PPCAIXAsmPrinter : public PPCAsmPrinter {
+ private:
+   /// Symbols lowered from ExternalSymbolSDNodes, we will need to emit extern
+@@ -316,7 +334,23 @@ void PPCAsmPrinter::PrintSymbolOperand(const MachineOperand &MO,
+                                        raw_ostream &O) {
+   // Computing the address of a global symbol, not calling it.
+   const GlobalValue *GV = MO.getGlobal();
+-  getSymbol(GV)->print(O, MAI);
++  MCSymbol *SymToPrint;
++
++  // External or weakly linked global variables need non-lazily-resolved
++  // stubs on Darwin.
++  if (Subtarget->hasLazyResolverStub(GV)) {
++    SymToPrint = getSymbolWithGlobalValueBase(GV, "$non_lazy_ptr");
++    MachineModuleInfoImpl::StubValueTy &StubSym =
++        MMI->getObjFileInfo<MachineModuleInfoMachO>().getGVStubEntry(
++            SymToPrint);
++    if (!StubSym.getPointer())
++      StubSym = MachineModuleInfoImpl::StubValueTy(getSymbol(GV),
++                                                   !GV->hasInternalLinkage());
++  } else {
++    SymToPrint = getSymbol(GV);
++  }
++
++  SymToPrint->print(O, MAI);
+   printOffset(MO.getOffset(), O);
+ }
+ 
+@@ -330,9 +364,13 @@ void PPCAsmPrinter::printOperand(const MachineInstr *MI, unsigned OpNo,
+     // The MI is INLINEASM ONLY and UseVSXReg is always false.
+     const char *RegName = PPCInstPrinter::getRegisterName(MO.getReg());
+ 
+-    // Linux assembler (Others?) does not take register mnemonics.
++    // Linux assembler (Others?) does not take register mnemonics; Darwin's
++    // does, and traditionally gets them.
+     // FIXME - What about special registers used in mfspr/mtspr?
+-    O << PPC::stripRegisterPrefix(RegName);
++    if (Subtarget->isDarwin())
++      O << RegName;
++    else
++      O << PPC::stripRegisterPrefix(RegName);
+     return;
+   }
+   case MachineOperand::MO_Immediate:
+@@ -3402,10 +3440,101 @@ createPPCAsmPrinterPass(TargetMachine &tm,
+                         std::unique_ptr<MCStreamer> &&Streamer) {
+   if (tm.getTargetTriple().isOSAIX())
+     return new PPCAIXAsmPrinter(tm, std::move(Streamer));
++  if (tm.getTargetTriple().isOSDarwin())
++    return new PPCDarwinAsmPrinter(tm, std::move(Streamer));
+ 
+   return new PPCLinuxAsmPrinter(tm, std::move(Streamer));
+ }
+ 
++void PPCDarwinAsmPrinter::emitStartOfAsmFile(Module &M) {
++  // Apple's assembler only knows these .machine names.  Pick the most capable
++  // one any function in the module needs: AltiVec needs ppc7400, and the
++  // 970-only instructions (mfocrf, fsqrt, 64-bit ops) need ppc970.
++  enum { M_PPC, M_750, M_7400, M_970 };
++  static const char *const MachineNames[] = {"ppc", "ppc750", "ppc7400",
++                                             "ppc970"};
++  unsigned Machine = M_PPC;
++  for (const Function &F : M) {
++    if (F.isDeclaration())
++      continue;
++    const PPCSubtarget &STI = TM.getSubtarget<PPCSubtarget>(F);
++    unsigned FM = M_PPC;
++    switch (STI.getCPUDirective()) {
++    case PPC::DIR_750:
++      FM = M_750;
++      break;
++    case PPC::DIR_7400:
++      FM = M_7400;
++      break;
++    case PPC::DIR_970:
++    case PPC::DIR_64:
++      FM = M_970;
++      break;
++    default:
++      break;
++    }
++    if (STI.hasAltivec() && FM < M_7400)
++      FM = M_7400;
++    if ((STI.hasMFOCRF() || STI.has64BitSupport()) && FM < M_970)
++      FM = M_970;
++    Machine = std::max(Machine, FM);
++  }
++
++  PPCTargetStreamer &TStreamer =
++      *static_cast<PPCTargetStreamer *>(OutStreamer->getTargetStreamer());
++  TStreamer.emitMachine(MachineNames[Machine]);
++
++  OutStreamer->switchSection(getObjFileLowering().getTextSection());
++}
++
++bool PPCDarwinAsmPrinter::doFinalization(Module &M) {
++  MachineModuleInfoMachO &MMIMacho =
++      MMI->getObjFileInfo<MachineModuleInfoMachO>();
++
++  // Output non-lazy pointers for external and common global variables.
++  MachineModuleInfoMachO::SymbolListTy Stubs = MMIMacho.GetGVStubList();
++  if (!Stubs.empty()) {
++    OutStreamer->switchSection(
++        OutContext.getObjectFileInfo()->getNonLazySymbolPointerSection());
++    emitAlignment(Align(4));
++
++    for (auto &Stub : Stubs) {
++      // L_foo$non_lazy_ptr:
++      OutStreamer->emitLabel(Stub.first);
++      //   .indirect_symbol _foo
++      MachineModuleInfoImpl::StubValueTy &MCSym = Stub.second;
++      OutStreamer->emitSymbolAttribute(MCSym.getPointer(), MCSA_IndirectSymbol);
++
++      if (MCSym.getInt())
++        // External to current translation unit.
++        OutStreamer->emitIntValue(0, 4 /*size*/);
++      else
++        // Internal to current translation unit: fill in the value, as the
++        // LSDA's type info pointers need.
++        OutStreamer->emitValue(
++            MCSymbolRefExpr::create(MCSym.getPointer(), OutContext),
++            4 /*size*/);
++    }
++
++    Stubs.clear();
++    OutStreamer->addBlankLine();
++  }
++
++  // This flag tells the linker that no global symbols contain code that falls
++  // through to other global symbols (e.g. the obvious implementation of
++  // multiple entry points).  If this doesn't occur, the linker can safely
++  // perform dead code stripping.  Since LLVM never generates code that does
++  // this, it is always safe to set.
++  OutStreamer->emitSubsectionsViaSymbols();
++
++  return AsmPrinter::doFinalization(M);
++}
++
++char PPCDarwinAsmPrinter::ID = 0;
++
++INITIALIZE_PASS(PPCDarwinAsmPrinter, "ppc-darwin-asm-printer",
++                "Darwin PPC Assembly Printer", false, false)
++
+ void PPCAIXAsmPrinter::emitModuleCommandLines(Module &M) {
+   const NamedMDNode *NMD = M.getNamedMetadata("llvm.commandline");
+   if (!NMD || !NMD->getNumOperands())
+diff --git a/llvm/lib/Target/PowerPC/PPCFrameLowering.cpp b/llvm/lib/Target/PowerPC/PPCFrameLowering.cpp
+index aae3e49f6c70..039397e88c64 100644
+--- a/llvm/lib/Target/PowerPC/PPCFrameLowering.cpp
++++ b/llvm/lib/Target/PowerPC/PPCFrameLowering.cpp
+@@ -41,7 +41,8 @@ EnablePEVectorSpills("ppc-enable-pe-vector-spills",
+                      cl::init(false), cl::Hidden);
+ 
+ static unsigned computeReturnSaveOffset(const PPCSubtarget &STI) {
+-  if (STI.isAIXABI())
++  // AIX and Darwin: LR save word at 8(r1) in the linkage area.
++  if (STI.isPowerOpenFrame())
+     return STI.isPPC64() ? 16 : 8;
+   // SVR4 ABI:
+   return STI.isPPC64() ? 16 : 4;
+@@ -59,7 +60,7 @@ static unsigned computeFramePointerSaveOffset(const PPCSubtarget &STI) {
+ }
+ 
+ static unsigned computeLinkageSize(const PPCSubtarget &STI) {
+-  if (STI.isAIXABI() || STI.isPPC64())
++  if (STI.isPowerOpenFrame() || STI.isPPC64())
+     return (STI.isELFv2ABI() ? 4 : 6) * (STI.isPPC64() ? 8 : 4);
+ 
+   // 32-bit SVR4 ABI:
+@@ -76,7 +77,7 @@ static unsigned computeBasePointerSaveOffset(const PPCSubtarget &STI) {
+ }
+ 
+ static unsigned computeCRSaveOffset(const PPCSubtarget &STI) {
+-  return (STI.isAIXABI() && !STI.isPPC64()) ? 4 : 8;
++  return (STI.isPowerOpenFrame() && !STI.isPPC64()) ? 4 : 8;
+ }
+ 
+ PPCFrameLowering::PPCFrameLowering(const PPCSubtarget &STI)
+@@ -238,7 +239,8 @@ const PPCFrameLowering::SpillSlot *PPCFrameLowering::getCalleeSavedSpillSlots(
+     return ELFOffsets32;
+   }
+ 
+-  assert(Subtarget.isAIXABI() && "Unexpected ABI.");
++  // Darwin's save area has the same layout as 32-bit AIX's.
++  assert(Subtarget.isPowerOpenFrame() && "Unexpected ABI.");
+ 
+   if (Subtarget.isPPC64()) {
+     NumEntries = std::size(AIXOffsets64);
+@@ -625,7 +627,7 @@ void PPCFrameLowering::emitPrologue(MachineFunction &MF,
+   // Get the ABI.
+   bool isSVR4ABI = Subtarget.isSVR4ABI();
+   bool isELFv2ABI = Subtarget.isELFv2ABI();
+-  assert((isSVR4ABI || Subtarget.isAIXABI()) && "Unsupported PPC ABI.");
++  assert((isSVR4ABI || Subtarget.isPowerOpenFrame()) && "Unsupported PPC ABI.");
+ 
+   // Work out frame sizes.
+   uint64_t FrameSize = determineFrameLayoutAndUpdate(MF);
+@@ -2060,7 +2062,7 @@ void PPCFrameLowering::determineCalleeSaves(MachineFunction &MF,
+        SavedRegs.test(PPC::CR4))) {
+     const uint64_t SpillSize = 4; // Condition register is always 4 bytes.
+     const int64_t SpillOffset =
+-        Subtarget.isPPC64() ? 8 : Subtarget.isAIXABI() ? 4 : -4;
++        Subtarget.isPPC64() ? 8 : Subtarget.isPowerOpenFrame() ? 4 : -4;
+     int FrameIdx =
+         MFI.CreateFixedObject(SpillSize, SpillOffset,
+                               /* IsImmutable */ true, /* IsAliased */ false);
+diff --git a/llvm/lib/Target/PowerPC/PPCISelLowering.cpp b/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
+index 48d76fe0452b..523f5921dfe6 100644
+--- a/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
++++ b/llvm/lib/Target/PowerPC/PPCISelLowering.cpp
+@@ -2999,6 +2999,13 @@ static void getLabelAccessInfo(bool IsPIC, const PPCSubtarget &Subtarget,
+     HiOpFlags = PPCII::MO_PIC_HA_FLAG;
+     LoOpFlags = PPCII::MO_PIC_LO_FLAG;
+   }
++
++  // If this is a reference to a global value that requires a non-lazy-ptr
++  // (Darwin), make sure that instruction lowering adds it.
++  if (GV && Subtarget.hasLazyResolverStub(GV)) {
++    HiOpFlags = IsPIC ? PPCII::MO_NLP_PIC_HA_FLAG : PPCII::MO_NLP_HA_FLAG;
++    LoOpFlags = IsPIC ? PPCII::MO_NLP_PIC_LO_FLAG : PPCII::MO_NLP_LO_FLAG;
++  }
+ }
+ 
+ static SDValue LowerLabelRef(SDValue HiPart, SDValue LoPart, bool isPIC,
+@@ -3572,6 +3579,21 @@ SDValue PPCTargetLowering::LowerGlobalAddress(SDValue Op,
+     return getTOCEntry(DAG, DL, GA);
+   }
+ 
++  if (MOHiFlag == PPCII::MO_NLP_HA_FLAG ||
++      MOHiFlag == PPCII::MO_NLP_PIC_HA_FLAG) {
++    // The reference is to the global's non-lazy pointer: load the address of
++    // the global from it, then add the offset.
++    SDValue GAHi = DAG.getTargetGlobalAddress(GV, DL, PtrVT, 0, MOHiFlag);
++    SDValue GALo = DAG.getTargetGlobalAddress(GV, DL, PtrVT, 0, MOLoFlag);
++    SDValue Ptr = LowerLabelRef(GAHi, GALo, IsPIC, DAG);
++    Ptr = DAG.getLoad(PtrVT, DL, DAG.getEntryNode(), Ptr,
++                      MachinePointerInfo::getGOT(DAG.getMachineFunction()));
++    if (int64_t Offset = GSDN->getOffset())
++      Ptr = DAG.getNode(ISD::ADD, DL, PtrVT, Ptr,
++                        DAG.getConstant(Offset, DL, PtrVT));
++    return Ptr;
++  }
++
+   SDValue GAHi =
+     DAG.getTargetGlobalAddress(GV, DL, PtrVT, GSDN->getOffset(), MOHiFlag);
+   SDValue GALo =
+@@ -3919,7 +3941,7 @@ SDValue PPCTargetLowering::LowerVASTART(SDValue Op, SelectionDAG &DAG) const {
+ 
+   SDLoc dl(Op);
+ 
+-  if (Subtarget.isPPC64() || Subtarget.isAIXABI()) {
++  if (Subtarget.isPPC64() || Subtarget.isAIXABI() || Subtarget.isDarwinABI()) {
+     // vastart just stores the address of the VarArgsFrameIndex slot into the
+     // memory location argument.
+     SDValue FR = DAG.getFrameIndex(FuncInfo->getVarArgsFrameIndex(), PtrVT);
+@@ -4122,6 +4144,9 @@ SDValue PPCTargetLowering::LowerFormalArguments(
+   if (Subtarget.isAIXABI())
+     return LowerFormalArguments_AIX(Chain, CallConv, isVarArg, Ins, dl, DAG,
+                                     InVals);
++  if (Subtarget.isDarwinABI())
++    return LowerFormalArguments_Darwin(Chain, CallConv, isVarArg, Ins, dl, DAG,
++                                       InVals);
+   if (Subtarget.is64BitELFABI())
+     return LowerFormalArguments_64SVR4(Chain, CallConv, isVarArg, Ins, dl, DAG,
+                                        InVals);
+@@ -4767,6 +4792,306 @@ SDValue PPCTargetLowering::LowerFormalArguments_64SVR4(
+   return Chain;
+ }
+ 
++SDValue PPCTargetLowering::LowerFormalArguments_Darwin(
++    SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
++    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
++    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
++  // 32-bit Darwin ABI.  Every argument reserves space in the parameter area
++  // after the 24-byte linkage area; the first 8 words also go in r3-r10,
++  // floating point in f1-f13 (shadowing GPRs), vectors in v2-v13.
++  MachineFunction &MF = DAG.getMachineFunction();
++  MachineFrameInfo &MFI = MF.getFrameInfo();
++  PPCFunctionInfo *FuncInfo = MF.getInfo<PPCFunctionInfo>();
++
++  EVT PtrVT = getPointerTy(MF.getDataLayout());
++  assert(PtrVT == MVT::i32 && "Darwin PowerPC is 32-bit only");
++  // Potential tail calls could cause overwriting of argument stack slots.
++  bool isImmutable = !(getTargetMachine().Options.GuaranteedTailCallOpt &&
++                       (CallConv == CallingConv::Fast));
++  const unsigned PtrByteSize = 4;
++  unsigned LinkageSize = Subtarget.getFrameLowering()->getLinkageSize();
++  unsigned ArgOffset = LinkageSize;
++  // Area that is at least reserved in caller of this function.
++  unsigned MinReservedArea = ArgOffset;
++
++  static const MCPhysReg GPR[] = {
++    PPC::R3, PPC::R4, PPC::R5, PPC::R6,
++    PPC::R7, PPC::R8, PPC::R9, PPC::R10,
++  };
++  static const MCPhysReg VR[] = {
++    PPC::V2, PPC::V3, PPC::V4, PPC::V5, PPC::V6, PPC::V7, PPC::V8,
++    PPC::V9, PPC::V10, PPC::V11, PPC::V12, PPC::V13
++  };
++
++  const unsigned Num_GPR_Regs = std::size(GPR);
++  const unsigned Num_FPR_Regs = useSoftFloat() ? 0 : 13;
++  const unsigned Num_VR_Regs = std::size(VR);
++
++  unsigned GPR_idx = 0, FPR_idx = 0, VR_idx = 0;
++
++  // In non-varargs functions, the stack space for vectors is after the
++  // stack space for non-vectors.  We do not use this space unless we have
++  // too many vectors to fit in registers, but we have to walk the arglist
++  // to find where it starts.
++  unsigned VecArgOffset = ArgOffset;
++  if (!isVarArg) {
++    for (unsigned ArgNo = 0, e = Ins.size(); ArgNo != e; ++ArgNo) {
++      EVT ObjectVT = Ins[ArgNo].VT;
++      ISD::ArgFlagsTy Flags = Ins[ArgNo].Flags;
++
++      if (Flags.isByVal()) {
++        // ObjSize is the true size, ArgSize rounded up to multiple of regs.
++        unsigned ObjSize = Flags.getByValSize();
++        unsigned ArgSize =
++            ((ObjSize + PtrByteSize - 1) / PtrByteSize) * PtrByteSize;
++        VecArgOffset += ArgSize;
++        continue;
++      }
++
++      switch (ObjectVT.getSimpleVT().SimpleTy) {
++      default:
++        llvm_unreachable("Unhandled argument type!");
++      case MVT::i1:
++      case MVT::i32:
++      case MVT::f32:
++        VecArgOffset += 4;
++        break;
++      case MVT::f64:
++        VecArgOffset += 8;
++        break;
++      case MVT::v4f32:
++      case MVT::v4i32:
++      case MVT::v8i16:
++      case MVT::v16i8:
++        // Nothing to do, we're only looking at Nonvector args here.
++        break;
++      }
++    }
++  }
++  // We've found where the vector parameter area in memory is.  Skip the
++  // first 12 parameters; these don't use that memory.
++  VecArgOffset = ((VecArgOffset + 15) / 16) * 16;
++  VecArgOffset += 12 * 16;
++
++  SmallVector<SDValue, 8> MemOps;
++  unsigned nAltivecParamsAtEnd = 0;
++  Function::const_arg_iterator FuncArg = MF.getFunction().arg_begin();
++  unsigned CurArgIdx = 0;
++  for (unsigned ArgNo = 0, e = Ins.size(); ArgNo != e; ++ArgNo) {
++    SDValue ArgVal;
++    bool needsLoad = false;
++    EVT ObjectVT = Ins[ArgNo].VT;
++    unsigned ObjSize = ObjectVT.getSizeInBits() / 8;
++    unsigned ArgSize = ObjSize;
++    ISD::ArgFlagsTy Flags = Ins[ArgNo].Flags;
++    if (Ins[ArgNo].isOrigArg()) {
++      std::advance(FuncArg, Ins[ArgNo].getOrigArgIndex() - CurArgIdx);
++      CurArgIdx = Ins[ArgNo].getOrigArgIndex();
++    }
++    unsigned CurArgOffset = ArgOffset;
++
++    // Varargs Altivec parameters are padded to a 16 byte boundary.
++    if (ObjectVT == MVT::v4f32 || ObjectVT == MVT::v4i32 ||
++        ObjectVT == MVT::v8i16 || ObjectVT == MVT::v16i8) {
++      if (isVarArg) {
++        MinReservedArea = ((MinReservedArea + 15) / 16) * 16;
++        MinReservedArea += CalculateStackSlotSize(ObjectVT, Flags, PtrByteSize);
++      } else
++        nAltivecParamsAtEnd++;
++    } else
++      // Calculate min reserved area.
++      MinReservedArea += CalculateStackSlotSize(ObjectVT, Flags, PtrByteSize);
++
++    if (Flags.isByVal()) {
++      assert(Ins[ArgNo].isOrigArg() && "Byval arguments cannot be implicit");
++
++      // ObjSize is the true size, ArgSize rounded up to multiple of registers.
++      ObjSize = Flags.getByValSize();
++      ArgSize = ((ObjSize + PtrByteSize - 1) / PtrByteSize) * PtrByteSize;
++      // Objects of size 1 and 2 are right justified, everything else is
++      // left justified.  This means the memory address is adjusted forwards.
++      if (ObjSize == 1 || ObjSize == 2)
++        CurArgOffset = CurArgOffset + (4 - ObjSize);
++      // The value of the object is its address.
++      int FI = MFI.CreateFixedObject(ObjSize, CurArgOffset, false, true);
++      SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
++      InVals.push_back(FIN);
++      if (ObjSize == 1 || ObjSize == 2) {
++        if (GPR_idx != Num_GPR_Regs) {
++          Register VReg = MF.addLiveIn(GPR[GPR_idx], &PPC::GPRCRegClass);
++          SDValue Val = DAG.getCopyFromReg(Chain, dl, VReg, PtrVT);
++          EVT ObjType = ObjSize == 1 ? MVT::i8 : MVT::i16;
++          SDValue Store =
++              DAG.getTruncStore(Val.getValue(1), dl, Val, FIN,
++                                MachinePointerInfo(&*FuncArg), ObjType);
++          MemOps.push_back(Store);
++          ++GPR_idx;
++        }
++
++        ArgOffset += PtrByteSize;
++        continue;
++      }
++      for (unsigned j = 0; j < ArgSize; j += PtrByteSize) {
++        // Store whatever pieces of the object are in registers to memory.
++        // ArgOffset will be the address of the beginning of the object.
++        if (GPR_idx != Num_GPR_Regs) {
++          Register VReg = MF.addLiveIn(GPR[GPR_idx], &PPC::GPRCRegClass);
++          int FI = MFI.CreateFixedObject(PtrByteSize, ArgOffset, true);
++          SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
++          SDValue Val = DAG.getCopyFromReg(Chain, dl, VReg, PtrVT);
++          SDValue Store = DAG.getStore(Val.getValue(1), dl, Val, FIN,
++                                       MachinePointerInfo(&*FuncArg, j));
++          MemOps.push_back(Store);
++          ++GPR_idx;
++          ArgOffset += PtrByteSize;
++        } else {
++          ArgOffset += ArgSize - (ArgOffset - CurArgOffset);
++          break;
++        }
++      }
++      continue;
++    }
++
++    switch (ObjectVT.getSimpleVT().SimpleTy) {
++    default:
++      llvm_unreachable("Unhandled argument type!");
++    case MVT::i1:
++    case MVT::i32:
++      if (GPR_idx != Num_GPR_Regs) {
++        Register VReg = MF.addLiveIn(GPR[GPR_idx], &PPC::GPRCRegClass);
++        ArgVal = DAG.getCopyFromReg(Chain, dl, VReg, MVT::i32);
++
++        if (ObjectVT == MVT::i1)
++          ArgVal = DAG.getNode(ISD::TRUNCATE, dl, MVT::i1, ArgVal);
++
++        ++GPR_idx;
++      } else {
++        needsLoad = true;
++        ArgSize = PtrByteSize;
++      }
++      // All int arguments reserve stack space in the Darwin ABI.
++      ArgOffset += PtrByteSize;
++      break;
++
++    case MVT::f32:
++    case MVT::f64:
++      // Every 4 bytes of argument space consumes one of the GPRs available for
++      // argument passing.
++      if (GPR_idx != Num_GPR_Regs) {
++        ++GPR_idx;
++        if (ObjSize == 8 && GPR_idx != Num_GPR_Regs)
++          ++GPR_idx;
++      }
++      if (FPR_idx != Num_FPR_Regs) {
++        Register VReg;
++        if (ObjectVT == MVT::f32)
++          VReg = MF.addLiveIn(FPR[FPR_idx], &PPC::F4RCRegClass);
++        else
++          VReg = MF.addLiveIn(FPR[FPR_idx], &PPC::F8RCRegClass);
++
++        ArgVal = DAG.getCopyFromReg(Chain, dl, VReg, ObjectVT);
++        ++FPR_idx;
++      } else {
++        needsLoad = true;
++      }
++
++      // All FP arguments reserve stack space in the Darwin ABI.
++      ArgOffset += ObjSize;
++      break;
++    case MVT::v4f32:
++    case MVT::v4i32:
++    case MVT::v8i16:
++    case MVT::v16i8:
++      // Note that vector arguments in registers don't reserve stack space,
++      // except in varargs functions.
++      if (VR_idx != Num_VR_Regs) {
++        Register VReg = MF.addLiveIn(VR[VR_idx], &PPC::VRRCRegClass);
++        ArgVal = DAG.getCopyFromReg(Chain, dl, VReg, ObjectVT);
++        if (isVarArg) {
++          while ((ArgOffset % 16) != 0) {
++            ArgOffset += PtrByteSize;
++            if (GPR_idx != Num_GPR_Regs)
++              GPR_idx++;
++          }
++          ArgOffset += 16;
++          GPR_idx = std::min(GPR_idx + 4, Num_GPR_Regs);
++        }
++        ++VR_idx;
++      } else {
++        if (!isVarArg) {
++          // Vectors go after all the nonvectors.
++          CurArgOffset = VecArgOffset;
++          VecArgOffset += 16;
++        } else {
++          // Vectors are aligned.
++          ArgOffset = ((ArgOffset + 15) / 16) * 16;
++          CurArgOffset = ArgOffset;
++          ArgOffset += 16;
++        }
++        needsLoad = true;
++      }
++      break;
++    }
++
++    // We need to load the argument to a virtual register if we determined above
++    // that we ran out of physical registers of the appropriate type.
++    if (needsLoad) {
++      int FI = MFI.CreateFixedObject(ObjSize, CurArgOffset + (ArgSize - ObjSize),
++                                     isImmutable);
++      SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
++      ArgVal = DAG.getLoad(ObjectVT, dl, Chain, FIN, MachinePointerInfo());
++    }
++
++    InVals.push_back(ArgVal);
++  }
++
++  // Allow for Altivec parameters at the end, if needed.
++  if (nAltivecParamsAtEnd) {
++    MinReservedArea = ((MinReservedArea + 15) / 16) * 16;
++    MinReservedArea += 16 * nAltivecParamsAtEnd;
++  }
++
++  // Area that is at least reserved in the caller of this function.
++  MinReservedArea = std::max(MinReservedArea, LinkageSize + 8 * PtrByteSize);
++
++  // Set the size that is at least reserved in caller of this function.  Tail
++  // call optimized functions' reserved stack space needs to be aligned so that
++  // taking the difference between two stack areas will result in an aligned
++  // stack.
++  MinReservedArea =
++      EnsureStackAlignment(Subtarget.getFrameLowering(), MinReservedArea);
++  FuncInfo->setMinReservedArea(MinReservedArea);
++
++  // If the function takes variable number of arguments, make a frame index for
++  // the start of the first vararg value... for expansion of llvm.va_start.
++  if (isVarArg) {
++    int Depth = ArgOffset;
++
++    FuncInfo->setVarArgsFrameIndex(
++        MFI.CreateFixedObject(PtrVT.getSizeInBits() / 8, Depth, true));
++    SDValue FIN = DAG.getFrameIndex(FuncInfo->getVarArgsFrameIndex(), PtrVT);
++
++    // If this function is vararg, store any remaining integer argument regs
++    // to their spots on the stack so that they may be loaded by dereferencing
++    // the result of va_next.
++    for (; GPR_idx != Num_GPR_Regs; ++GPR_idx) {
++      Register VReg = MF.addLiveIn(GPR[GPR_idx], &PPC::GPRCRegClass);
++      SDValue Val = DAG.getCopyFromReg(Chain, dl, VReg, PtrVT);
++      SDValue Store =
++          DAG.getStore(Val.getValue(1), dl, Val, FIN, MachinePointerInfo());
++      MemOps.push_back(Store);
++      // Increment the address by four for the next argument to store
++      SDValue PtrOff = DAG.getConstant(PtrVT.getSizeInBits() / 8, dl, PtrVT);
++      FIN = DAG.getNode(ISD::ADD, dl, PtrOff.getValueType(), FIN, PtrOff);
++    }
++  }
++
++  if (!MemOps.empty())
++    Chain = DAG.getNode(ISD::TokenFactor, dl, MVT::Other, MemOps);
++
++  return Chain;
++}
++
+ /// CalculateTailCallSPDiff - Get the amount the stack pointer has to be
+ /// adjusted to accommodate the arguments for the tailcall.
+ static int CalculateTailCallSPDiff(SelectionDAG& DAG, bool isTailCall,
+@@ -5859,6 +6184,10 @@ PPCTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
+     return LowerCall_AIX(Chain, Callee, CFlags, Outs, OutVals, Ins, dl, DAG,
+                          InVals, CB);
+ 
++  if (Subtarget.isDarwinABI())
++    return LowerCall_Darwin(Chain, Callee, CFlags, Outs, OutVals, Ins, dl, DAG,
++                            InVals, CB);
++
+   assert(Subtarget.isSVR4ABI());
+   if (Subtarget.isPPC64())
+     return LowerCall_64SVR4(Chain, Callee, CFlags, Outs, OutVals, Ins, dl, DAG,
+@@ -7453,6 +7782,352 @@ SDValue PPCTargetLowering::LowerFormalArguments_AIX(
+   return Chain;
+ }
+ 
++SDValue PPCTargetLowering::LowerCall_Darwin(
++    SDValue Chain, SDValue Callee, CallFlags CFlags,
++    const SmallVectorImpl<ISD::OutputArg> &Outs,
++    const SmallVectorImpl<SDValue> &OutVals,
++    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
++    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals,
++    const CallBase *CB) const {
++  unsigned NumOps = Outs.size();
++
++  EVT PtrVT = getPointerTy(DAG.getDataLayout());
++  assert(PtrVT == MVT::i32 && "Darwin PowerPC is 32-bit only");
++  const bool isPPC64 = false;
++  const unsigned PtrByteSize = 4;
++
++  MachineFunction &MF = DAG.getMachineFunction();
++
++  // Mark this function as potentially containing a function that contains a
++  // tail call.
++  if (getTargetMachine().Options.GuaranteedTailCallOpt &&
++      CFlags.CallConv == CallingConv::Fast)
++    MF.getInfo<PPCFunctionInfo>()->setHasFastCall();
++
++  // Count how many bytes are to be pushed on the stack, including the linkage
++  // area, and parameter passing area.  We start with 24 bytes, which is
++  // prereserved space for [SP][CR][LR][3 x unused].
++  unsigned LinkageSize = Subtarget.getFrameLowering()->getLinkageSize();
++  unsigned NumBytes = LinkageSize;
++
++  // Add up all the space actually used.
++  // In non-varargs calls, Altivec parameters all go at the end; usually
++  // they all go in registers, but we must reserve stack space for them for
++  // possible use by the caller.  In varargs calls, parameters are assigned
++  // stack space in order, with padding so Altivec parameters are 16-byte
++  // aligned.
++  unsigned nAltivecParamsAtEnd = 0;
++  for (unsigned i = 0; i != NumOps; ++i) {
++    ISD::ArgFlagsTy Flags = Outs[i].Flags;
++    EVT ArgVT = Outs[i].VT;
++    if (ArgVT == MVT::v4f32 || ArgVT == MVT::v4i32 || ArgVT == MVT::v8i16 ||
++        ArgVT == MVT::v16i8 || ArgVT == MVT::v2f64 || ArgVT == MVT::v2i64) {
++      if (!CFlags.IsVarArg) {
++        // Non-varargs Altivec parameters go after all the non-Altivec
++        // parameters; handle those later so we know how much padding we need.
++        nAltivecParamsAtEnd++;
++        continue;
++      }
++      // Varargs Altivec parameters are padded to 16 byte boundary.
++      NumBytes = ((NumBytes + 15) / 16) * 16;
++    }
++    NumBytes += CalculateStackSlotSize(ArgVT, Flags, PtrByteSize);
++  }
++
++  // Allow for Altivec parameters at the end, if needed.
++  if (nAltivecParamsAtEnd) {
++    NumBytes = ((NumBytes + 15) / 16) * 16;
++    NumBytes += 16 * nAltivecParamsAtEnd;
++  }
++
++  // The prolog code of the callee may store up to 8 GPR argument registers to
++  // the stack, allowing va_start to index over them in memory if its varargs.
++  // Because we cannot tell if this is needed on the caller side, we have to
++  // conservatively assume that it is needed.  As such, make sure we have at
++  // least enough stack space for the caller to store the 8 GPRs.
++  NumBytes = std::max(NumBytes, LinkageSize + 8 * PtrByteSize);
++
++  // Tail call needs the stack to be aligned.
++  if (getTargetMachine().Options.GuaranteedTailCallOpt &&
++      CFlags.CallConv == CallingConv::Fast)
++    NumBytes = EnsureStackAlignment(Subtarget.getFrameLowering(), NumBytes);
++
++  // Calculate by how many bytes the stack has to be adjusted in case of tail
++  // call optimization.
++  int SPDiff = CalculateTailCallSPDiff(DAG, CFlags.IsTailCall, NumBytes);
++
++  // To protect arguments on the stack from being clobbered in a tail call,
++  // force all the loads to happen before doing any other lowering.
++  if (CFlags.IsTailCall)
++    Chain = DAG.getStackArgumentTokenFactor(Chain);
++
++  // Adjust the stack pointer for the new arguments...
++  // These operations are automatically eliminated by the prolog/epilog pass
++  Chain = DAG.getCALLSEQ_START(Chain, NumBytes, 0, dl);
++  SDValue CallSeqStart = Chain;
++
++  // Load the return address and frame pointer so it can be move somewhere else
++  // later.
++  SDValue LROp, FPOp;
++  Chain = EmitTailCallLoadFPAndRetAddr(DAG, SPDiff, Chain, LROp, FPOp, dl);
++
++  // Set up a copy of the stack pointer for use loading and storing any
++  // arguments that may not fit in the registers available for argument
++  // passing.
++  SDValue StackPtr = DAG.getRegister(PPC::R1, MVT::i32);
++
++  // Figure out which arguments are going to go in registers, and which in
++  // memory.  Also, if this is a vararg function, floating point operations
++  // must be stored to our stack, and loaded into integer regs as well, if
++  // any integer regs are available for argument passing.
++  unsigned ArgOffset = LinkageSize;
++  unsigned GPR_idx = 0, FPR_idx = 0, VR_idx = 0;
++
++  static const MCPhysReg GPR[] = {
++    PPC::R3, PPC::R4, PPC::R5, PPC::R6,
++    PPC::R7, PPC::R8, PPC::R9, PPC::R10,
++  };
++  static const MCPhysReg VR[] = {
++    PPC::V2, PPC::V3, PPC::V4, PPC::V5, PPC::V6, PPC::V7, PPC::V8,
++    PPC::V9, PPC::V10, PPC::V11, PPC::V12, PPC::V13
++  };
++  const unsigned NumGPRs = std::size(GPR);
++  const unsigned NumFPRs = useSoftFloat() ? 0 : 13;
++  const unsigned NumVRs = std::size(VR);
++
++  SmallVector<std::pair<unsigned, SDValue>, 8> RegsToPass;
++  SmallVector<TailCallArgumentInfo, 8> TailCallArguments;
++
++  SmallVector<SDValue, 8> MemOpChains;
++  for (unsigned i = 0; i != NumOps; ++i) {
++    SDValue Arg = OutVals[i];
++    ISD::ArgFlagsTy Flags = Outs[i].Flags;
++
++    // PtrOff will be used to store the current argument to the stack if a
++    // register cannot be found for it.
++    SDValue PtrOff = DAG.getConstant(ArgOffset, dl, StackPtr.getValueType());
++    PtrOff = DAG.getNode(ISD::ADD, dl, PtrVT, StackPtr, PtrOff);
++
++    // Note: "by value" is code for passing a structure by value, not
++    // basic types.
++    if (Flags.isByVal()) {
++      unsigned Size = Flags.getByValSize();
++      // Very small objects are passed right-justified.  Everything else is
++      // passed left-justified.
++      if (Size == 1 || Size == 2) {
++        EVT VT = (Size == 1) ? MVT::i8 : MVT::i16;
++        if (GPR_idx != NumGPRs) {
++          SDValue Load = DAG.getExtLoad(ISD::EXTLOAD, dl, PtrVT, Chain, Arg,
++                                        MachinePointerInfo(), VT);
++          MemOpChains.push_back(Load.getValue(1));
++          RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Load));
++
++          ArgOffset += PtrByteSize;
++        } else {
++          SDValue Const = DAG.getConstant(PtrByteSize - Size, dl,
++                                          PtrOff.getValueType());
++          SDValue AddPtr = DAG.getNode(ISD::ADD, dl, PtrVT, PtrOff, Const);
++          Chain = CallSeqStart = createMemcpyOutsideCallSeq(
++              Arg, AddPtr, CallSeqStart, Flags, DAG, dl);
++          ArgOffset += PtrByteSize;
++        }
++        continue;
++      }
++      // Copy entire object into memory.  There are cases where gcc-generated
++      // code assumes it is there, even if it could be put entirely into
++      // registers.  (This is not what the doc says.)
++      Chain = CallSeqStart = createMemcpyOutsideCallSeq(Arg, PtrOff,
++                                                        CallSeqStart, Flags,
++                                                        DAG, dl);
++
++      // Copy the pieces of the object that fit into registers from the
++      // parameter save area.
++      for (unsigned j = 0; j < Size; j += PtrByteSize) {
++        SDValue Const = DAG.getConstant(j, dl, PtrOff.getValueType());
++        SDValue AddArg = DAG.getNode(ISD::ADD, dl, PtrVT, Arg, Const);
++        if (GPR_idx != NumGPRs) {
++          SDValue Load =
++              DAG.getLoad(PtrVT, dl, Chain, AddArg, MachinePointerInfo());
++          MemOpChains.push_back(Load.getValue(1));
++          RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Load));
++          ArgOffset += PtrByteSize;
++        } else {
++          ArgOffset += ((Size - j + PtrByteSize - 1) / PtrByteSize) * PtrByteSize;
++          break;
++        }
++      }
++      continue;
++    }
++
++    switch (Arg.getSimpleValueType().SimpleTy) {
++    default:
++      llvm_unreachable("Unexpected ValueType for argument!");
++    case MVT::i1:
++    case MVT::i32:
++      if (GPR_idx != NumGPRs) {
++        if (Arg.getValueType() == MVT::i1)
++          Arg = DAG.getNode(ISD::ZERO_EXTEND, dl, PtrVT, Arg);
++
++        RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Arg));
++      } else {
++        LowerMemOpCallTo(DAG, MF, Chain, Arg, PtrOff, SPDiff, ArgOffset,
++                         isPPC64, CFlags.IsTailCall, false, MemOpChains,
++                         TailCallArguments, dl);
++      }
++      ArgOffset += PtrByteSize;
++      break;
++    case MVT::f32:
++    case MVT::f64:
++      if (FPR_idx != NumFPRs) {
++        RegsToPass.push_back(std::make_pair(FPR[FPR_idx++], Arg));
++
++        if (CFlags.IsVarArg) {
++          SDValue Store =
++              DAG.getStore(Chain, dl, Arg, PtrOff, MachinePointerInfo());
++          MemOpChains.push_back(Store);
++
++          // Float varargs are always shadowed in available integer registers
++          if (GPR_idx != NumGPRs) {
++            SDValue Load =
++                DAG.getLoad(PtrVT, dl, Store, PtrOff, MachinePointerInfo());
++            MemOpChains.push_back(Load.getValue(1));
++            RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Load));
++          }
++          if (GPR_idx != NumGPRs && Arg.getValueType() == MVT::f64) {
++            SDValue ConstFour = DAG.getConstant(4, dl, PtrOff.getValueType());
++            PtrOff = DAG.getNode(ISD::ADD, dl, PtrVT, PtrOff, ConstFour);
++            SDValue Load =
++                DAG.getLoad(PtrVT, dl, Store, PtrOff, MachinePointerInfo());
++            MemOpChains.push_back(Load.getValue(1));
++            RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Load));
++          }
++        } else {
++          // If we have any FPRs remaining, we may also have GPRs remaining.
++          // Args passed in FPRs consume either 1 (f32) or 2 (f64) available
++          // GPRs.
++          if (GPR_idx != NumGPRs)
++            ++GPR_idx;
++          if (GPR_idx != NumGPRs && Arg.getValueType() == MVT::f64)
++            ++GPR_idx;
++        }
++      } else
++        LowerMemOpCallTo(DAG, MF, Chain, Arg, PtrOff, SPDiff, ArgOffset,
++                         isPPC64, CFlags.IsTailCall, false, MemOpChains,
++                         TailCallArguments, dl);
++      ArgOffset += Arg.getValueType() == MVT::f32 ? 4 : 8;
++      break;
++    case MVT::v4f32:
++    case MVT::v4i32:
++    case MVT::v8i16:
++    case MVT::v16i8:
++      if (CFlags.IsVarArg) {
++        // These go aligned on the stack, or in the corresponding R registers
++        // when within range.  The Darwin PPC ABI doc claims they also go in
++        // V registers; in fact gcc does this only for arguments that are
++        // prototyped, not for those that match the ...  We do it for all
++        // arguments, seems to work.
++        while (ArgOffset % 16 != 0) {
++          ArgOffset += PtrByteSize;
++          if (GPR_idx != NumGPRs)
++            GPR_idx++;
++        }
++        // We could elide this store in the case where the object fits
++        // entirely in R registers.  Maybe later.
++        PtrOff = DAG.getNode(ISD::ADD, dl, PtrVT, StackPtr,
++                             DAG.getConstant(ArgOffset, dl, PtrVT));
++        SDValue Store =
++            DAG.getStore(Chain, dl, Arg, PtrOff, MachinePointerInfo());
++        MemOpChains.push_back(Store);
++        if (VR_idx != NumVRs) {
++          SDValue Load =
++              DAG.getLoad(MVT::v4f32, dl, Store, PtrOff, MachinePointerInfo());
++          MemOpChains.push_back(Load.getValue(1));
++          RegsToPass.push_back(std::make_pair(VR[VR_idx++], Load));
++        }
++        ArgOffset += 16;
++        for (unsigned i = 0; i < 16; i += PtrByteSize) {
++          if (GPR_idx == NumGPRs)
++            break;
++          SDValue Ix = DAG.getNode(ISD::ADD, dl, PtrVT, PtrOff,
++                                   DAG.getConstant(i, dl, PtrVT));
++          SDValue Load =
++              DAG.getLoad(PtrVT, dl, Store, Ix, MachinePointerInfo());
++          MemOpChains.push_back(Load.getValue(1));
++          RegsToPass.push_back(std::make_pair(GPR[GPR_idx++], Load));
++        }
++        break;
++      }
++
++      // Non-varargs Altivec params generally go in registers, but have
++      // stack space allocated at the end.
++      if (VR_idx != NumVRs) {
++        // Doesn't have GPR space allocated.
++        RegsToPass.push_back(std::make_pair(VR[VR_idx++], Arg));
++      } else if (nAltivecParamsAtEnd == 0) {
++        // We are emitting Altivec params in order.
++        LowerMemOpCallTo(DAG, MF, Chain, Arg, PtrOff, SPDiff, ArgOffset,
++                         isPPC64, CFlags.IsTailCall, true, MemOpChains,
++                         TailCallArguments, dl);
++        ArgOffset += 16;
++      }
++      break;
++    }
++  }
++  // If all Altivec parameters fit in registers, as they usually do,
++  // they get stack space following the non-Altivec parameters.  We
++  // don't track this here because nobody below needs it.
++  // If there are more Altivec parameters than fit in registers emit
++  // the stores here.
++  if (!CFlags.IsVarArg && nAltivecParamsAtEnd > NumVRs) {
++    unsigned j = 0;
++    // Offset is aligned; skip 1st 12 params which go in V registers.
++    ArgOffset = ((ArgOffset + 15) / 16) * 16;
++    ArgOffset += 12 * 16;
++    for (unsigned i = 0; i != NumOps; ++i) {
++      SDValue Arg = OutVals[i];
++      EVT ArgType = Outs[i].VT;
++      if (ArgType == MVT::v4f32 || ArgType == MVT::v4i32 ||
++          ArgType == MVT::v8i16 || ArgType == MVT::v16i8) {
++        if (++j > NumVRs) {
++          SDValue PtrOff = DAG.getNode(ISD::ADD, dl, PtrVT, StackPtr,
++                                       DAG.getConstant(ArgOffset, dl, PtrVT));
++          // We are emitting Altivec params in order.
++          LowerMemOpCallTo(DAG, MF, Chain, Arg, PtrOff, SPDiff, ArgOffset,
++                           isPPC64, CFlags.IsTailCall, true, MemOpChains,
++                           TailCallArguments, dl);
++          ArgOffset += 16;
++        }
++      }
++    }
++  }
++
++  if (!MemOpChains.empty())
++    Chain = DAG.getNode(ISD::TokenFactor, dl, MVT::Other, MemOpChains);
++
++  // On Darwin, R12 must contain the address of an indirect callee.  This does
++  // not mean the MTCTR instruction must use R12; it's easier to model this as
++  // an extra parameter, so do that.
++  if (CFlags.IsIndirect) {
++    assert(!CFlags.IsTailCall && "Indirect tail-calls not supported.");
++    RegsToPass.push_back(std::make_pair((unsigned)PPC::R12, Callee));
++  }
++
++  // Build a sequence of copy-to-reg nodes chained together with token chain
++  // and flag operands which copy the outgoing args into the appropriate regs.
++  SDValue InGlue;
++  for (const auto &[Reg, N] : RegsToPass) {
++    Chain = DAG.getCopyToReg(Chain, dl, Reg, N, InGlue);
++    InGlue = Chain.getValue(1);
++  }
++
++  if (CFlags.IsTailCall)
++    PrepareTailCall(DAG, InGlue, Chain, dl, SPDiff, NumBytes, LROp, FPOp,
++                    TailCallArguments);
++
++  return FinishCall(CFlags, dl, DAG, RegsToPass, InGlue, Chain, CallSeqStart,
++                    Callee, SPDiff, NumBytes, Ins, InVals, CB);
++}
++
+ SDValue PPCTargetLowering::LowerCall_AIX(
+     SDValue Chain, SDValue Callee, CallFlags CFlags,
+     const SmallVectorImpl<ISD::OutputArg> &Outs,
+diff --git a/llvm/lib/Target/PowerPC/PPCISelLowering.h b/llvm/lib/Target/PowerPC/PPCISelLowering.h
+index 9fd9fb1c0738..9f5a4e393012 100644
+--- a/llvm/lib/Target/PowerPC/PPCISelLowering.h
++++ b/llvm/lib/Target/PowerPC/PPCISelLowering.h
+@@ -822,6 +822,10 @@ namespace llvm {
+         SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
+         const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
+         SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const;
++    SDValue LowerFormalArguments_Darwin(
++        SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
++        const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
++        SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const;
+     SDValue LowerFormalArguments_32SVR4(
+         SDValue Chain, CallingConv::ID CallConv, bool isVarArg,
+         const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &dl,
+@@ -846,6 +850,13 @@ namespace llvm {
+                              const SDLoc &dl, SelectionDAG &DAG,
+                              SmallVectorImpl<SDValue> &InVals,
+                              const CallBase *CB) const;
++    SDValue LowerCall_Darwin(SDValue Chain, SDValue Callee, CallFlags CFlags,
++                             const SmallVectorImpl<ISD::OutputArg> &Outs,
++                             const SmallVectorImpl<SDValue> &OutVals,
++                             const SmallVectorImpl<ISD::InputArg> &Ins,
++                             const SDLoc &dl, SelectionDAG &DAG,
++                             SmallVectorImpl<SDValue> &InVals,
++                             const CallBase *CB) const;
+     SDValue LowerCall_AIX(SDValue Chain, SDValue Callee, CallFlags CFlags,
+                           const SmallVectorImpl<ISD::OutputArg> &Outs,
+                           const SmallVectorImpl<SDValue> &OutVals,
+diff --git a/llvm/lib/Target/PowerPC/PPCInstrInfo.cpp b/llvm/lib/Target/PowerPC/PPCInstrInfo.cpp
+index 0c99def6c4fe..b7b81bb4195e 100644
+--- a/llvm/lib/Target/PowerPC/PPCInstrInfo.cpp
++++ b/llvm/lib/Target/PowerPC/PPCInstrInfo.cpp
+@@ -3069,6 +3069,10 @@ PPCInstrInfo::getSerializableDirectMachineOperandTargetFlags() const {
+       {MO_TPREL_PCREL_FLAG, "ppc-tprel-pcrel"},
+       {MO_TLS_PCREL_FLAG, "ppc-tls-pcrel"},
+       {MO_GOT_PCREL_FLAG, "ppc-got-pcrel"},
++      {MO_NLP_HA_FLAG, "ppc-nlp-ha"},
++      {MO_NLP_LO_FLAG, "ppc-nlp-lo"},
++      {MO_NLP_PIC_HA_FLAG, "ppc-nlp-ha-pic"},
++      {MO_NLP_PIC_LO_FLAG, "ppc-nlp-lo-pic"},
+   };
+   return ArrayRef(TargetFlags);
+ }
+diff --git a/llvm/lib/Target/PowerPC/PPCMCInstLower.cpp b/llvm/lib/Target/PowerPC/PPCMCInstLower.cpp
+index 75440a0b779a..77a17ed04774 100644
+--- a/llvm/lib/Target/PowerPC/PPCMCInstLower.cpp
++++ b/llvm/lib/Target/PowerPC/PPCMCInstLower.cpp
+@@ -31,8 +31,26 @@
+ #include "llvm/Target/TargetLoweringObjectFile.h"
+ using namespace llvm;
+ 
++static bool isNLPFlag(unsigned Flags) {
++  return Flags == PPCII::MO_NLP_HA_FLAG || Flags == PPCII::MO_NLP_LO_FLAG ||
++         Flags == PPCII::MO_NLP_PIC_HA_FLAG ||
++         Flags == PPCII::MO_NLP_PIC_LO_FLAG;
++}
++
+ static MCSymbol *GetSymbolFromOperand(const MachineOperand &MO,
+                                       AsmPrinter &AP) {
++  // Darwin: a reference to the global's non-lazy pointer, L_foo$non_lazy_ptr.
++  if (MO.isGlobal() && isNLPFlag(MO.getTargetFlags())) {
++    const GlobalValue *GV = MO.getGlobal();
++    MCSymbol *Sym = AP.getSymbolWithGlobalValueBase(GV, "$non_lazy_ptr");
++    MachineModuleInfoImpl::StubValueTy &StubSym =
++        AP.MMI->getObjFileInfo<MachineModuleInfoMachO>().getGVStubEntry(Sym);
++    if (!StubSym.getPointer())
++      StubSym = MachineModuleInfoImpl::StubValueTy(AP.getSymbol(GV),
++                                                   !GV->hasInternalLinkage());
++    return Sym;
++  }
++
+   if (MO.isGlobal()) {
+     // Get the symbol from the global, accounting for XCOFF-specific
+     // intricacies (see TargetLoweringObjectFileXCOFF::getTargetSymbol).
+@@ -152,7 +170,9 @@ static MCOperand GetSymbolRef(const MachineOperand &MO, const MCSymbol *Symbol,
+   // Subtract off the PIC base if required.
+   if (MO.getTargetFlags() == PPCII::MO_PIC_FLAG ||
+       MO.getTargetFlags() == PPCII::MO_PIC_HA_FLAG ||
+-      MO.getTargetFlags() == PPCII::MO_PIC_LO_FLAG) {
++      MO.getTargetFlags() == PPCII::MO_PIC_LO_FLAG ||
++      MO.getTargetFlags() == PPCII::MO_NLP_PIC_HA_FLAG ||
++      MO.getTargetFlags() == PPCII::MO_NLP_PIC_LO_FLAG) {
+     const MachineFunction *MF = MO.getParent()->getParent()->getParent();
+ 
+     const MCExpr *PB = MCSymbolRefExpr::create(MF->getPICBaseSymbol(), Ctx);
+@@ -163,10 +183,14 @@ static MCOperand GetSymbolRef(const MachineOperand &MO, const MCSymbol *Symbol,
+   switch (access) {
+     case PPCII::MO_LO:
+     case PPCII::MO_PIC_LO_FLAG:
++    case PPCII::MO_NLP_LO_FLAG:
++    case PPCII::MO_NLP_PIC_LO_FLAG:
+       Expr = MCSpecifierExpr::create(Expr, PPC::S_LO, Ctx);
+       break;
+     case PPCII::MO_HA:
+     case PPCII::MO_PIC_HA_FLAG:
++    case PPCII::MO_NLP_HA_FLAG:
++    case PPCII::MO_NLP_PIC_HA_FLAG:
+       Expr = MCSpecifierExpr::create(Expr, PPC::S_HA, Ctx);
+       break;
+   }
+diff --git a/llvm/lib/Target/PowerPC/PPCRegisterInfo.cpp b/llvm/lib/Target/PowerPC/PPCRegisterInfo.cpp
+index b3a7c829958e..8d5fc88998ba 100644
+--- a/llvm/lib/Target/PowerPC/PPCRegisterInfo.cpp
++++ b/llvm/lib/Target/PowerPC/PPCRegisterInfo.cpp
+@@ -199,6 +199,12 @@ PPCRegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
+     return CSR_64_AllRegs_SaveList;
+   }
+ 
++  // Darwin (32-bit only): r13-r31, f14-f31, cr2-cr4, and v20-v31 when AltiVec
++  // is available, whatever the calling convention.
++  if (Subtarget.isDarwinABI())
++    return Subtarget.hasAltivec() ? CSR_AIX32_Altivec_SaveList
++                                  : CSR_AIX32_SaveList;
++
+   // On PPC64, we might need to save r2 (but only if it is not reserved).
+   // We do not need to treat R2 as callee-saved when using PC-Relative calls
+   // because any direct uses of R2 will cause it to be reserved. If the function
+@@ -291,6 +297,10 @@ PPCRegisterInfo::getCallPreservedMask(const MachineFunction &MF,
+     return CSR_64_AllRegs_RegMask;
+   }
+ 
++  if (Subtarget.isDarwinABI())
++    return Subtarget.hasAltivec() ? CSR_AIX32_Altivec_RegMask
++                                  : CSR_AIX32_RegMask;
++
+   if (Subtarget.isAIXABI()) {
+     if (Subtarget.pairedVectorMemops()) {
+       if (!TM.getAIXExtendedAltivecABI())
+diff --git a/llvm/lib/Target/PowerPC/PPCTargetMachine.cpp b/llvm/lib/Target/PowerPC/PPCTargetMachine.cpp
+index 4ff489d482fa..502d38bfaaba 100644
+--- a/llvm/lib/Target/PowerPC/PPCTargetMachine.cpp
++++ b/llvm/lib/Target/PowerPC/PPCTargetMachine.cpp
+@@ -147,6 +147,7 @@ LLVMInitializePowerPCTarget() {
+   initializePPCDAGToDAGISelLegacyPass(PR);
+   initializePPCLinuxAsmPrinterPass(PR);
+   initializePPCAIXAsmPrinterPass(PR);
++  initializePPCDarwinAsmPrinterPass(PR);
+ }
+ 
+ static std::string computeFSAdditions(StringRef FS, CodeGenOptLevel OL,
+@@ -186,6 +187,9 @@ static std::string computeFSAdditions(StringRef FS, CodeGenOptLevel OL,
+ }
+ 
+ static std::unique_ptr<TargetLoweringObjectFile> createTLOF(const Triple &TT) {
++  if (TT.isOSDarwin())
++    return std::make_unique<TargetLoweringObjectFileMachO>();
++
+   if (TT.isOSAIX())
+     return std::make_unique<TargetLoweringObjectFileXCOFF>();
+ 
+@@ -221,9 +225,16 @@ static Reloc::Model getEffectiveRelocModel(const Triple &TT,
+     report_fatal_error("invalid relocation model, AIX only supports PIC",
+                        false);
+ 
++  if (TT.isOSDarwin() && TT.isArch64Bit())
++    report_fatal_error("64-bit Darwin is not supported for PowerPC", false);
++
+   if (RM)
+     return *RM;
+ 
++  // Darwin defaults to dynamic-no-pic, like Apple's GCC for executables.
++  if (TT.isOSDarwin())
++    return Reloc::DynamicNoPIC;
++
+   // Big Endian PPC and AIX default to PIC.
+   if (TT.getArch() == Triple::ppc64 || TT.isOSAIX())
+     return Reloc::PIC_;
+@@ -248,6 +259,9 @@ getEffectivePPCCodeModel(const Triple &TT, std::optional<CodeModel::Model> CM,
+   if (TT.isOSAIX())
+     return CodeModel::Small;
+ 
++  if (TT.isOSDarwin())
++    return CodeModel::Small;
++
+   assert(TT.isOSBinFormatELF() && "All remaining PPC OSes are ELF based.");
+ 
+   if (TT.isArch32Bit())
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+index b8c3b4325558..6fff63e437d4 100644
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -237,9 +237,12 @@ static std::string computePowerDataLayout(const Triple &T, StringRef ABIName) {
+     Ret += "-Fn32";
+   }
+ 
+-  // Note, the alignment values for f64 and i64 on ppc64 in Darwin
+-  // documentation are wrong; these are correct (i.e. "what gcc does").
+-  Ret += "-i64:64";
++  // 32-bit Darwin uses the "power" alignment rules: long long and double
++  // members are 4-byte aligned (GCC's -malign-power, the Darwin default).
++  if (!is64Bit && T.isOSDarwin())
++    Ret += "-i64:32:64";
++  else
++    Ret += "-i64:64";
+ 
+   // PPC64 has 32 and 64 bit registers, PPC32 has only 32 bit ones.
+   if (is64Bit)
+@@ -248,7 +251,7 @@ static std::string computePowerDataLayout(const Triple &T, StringRef ABIName) {
+     Ret += "-n32";
+ 
+   // The ABI alignment for doubles on AIX is 4 bytes.
+-  if (T.isOSAIX())
++  if (T.isOSAIX() || (!is64Bit && T.isOSDarwin()))
+     Ret += "-f64:32:64";
+ 
+   // Specify the vector alignment explicitly. For v256i1 and v512i1, the
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index a4f9dd42c0fe..289f1fd97584 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -2349,6 +2349,12 @@ ExceptionHandling Triple::getDefaultExceptionHandling() const {
+                                          : ExceptionHandling::DwarfCFI;
+   }
+ 
++  // FIXME: PowerPC Darwin has DWARF EH, but the cctools assemblers it uses
++  // cannot read .cfi_* directives, and LLVM does not yet write __eh_frame as
++  // data for them. Until it does, no EH model.
++  if (isPPC() && isOSDarwin())
++    return ExceptionHandling::None;
++
+   if (isAArch64() || isX86() || isPPC() || isMIPS() || isSPARC() || isBPF() ||
+       isRISCV() || isLoongArch())
+     return ExceptionHandling::DwarfCFI;
+-- 
+2.50.1 (Apple Git-155)
+

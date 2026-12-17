@@ -1,7 +1,7 @@
 From 1dae51877cf2811e51301d2d19579ae52923c45b Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:48 -0700
-Subject: [PATCH 07/14] [PowerPC][Darwin] Fix stack-passed bool args; let LLVM
+Subject: [PATCH 07/22] [PowerPC][Darwin] Fix stack-passed bool args; let LLVM
  build for a ppc host
 
 Found by cross-building LLVM itself for powerpc-apple-darwin9:

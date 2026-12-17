@@ -1,0 +1,111 @@
+From b2275e901801343b1eaf598f8835e51afc251c01 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:50 -0700
+Subject: [PATCH 09/25] [clang] Fix __atomic_test_and_set with a bool wider
+ than a byte; no CF on PPC
+
+- CGAtomic: __atomic_test_and_set works on a byte (void * operand), so the
+  result temporary was sized as a char, but the bool result was stored at
+  the bool's width: 4 bytes on Darwin PowerPC. The out-of-bounds store let
+  the optimizer delete everything after std::atomic_flag::test_and_set,
+  which libstdc++ uses in std::future/std::async: LLVM's own thread pool
+  code vanished, and clang built for PowerPC crashed. Size the temporary
+  by the result type.
+- CGObjC: no CoreFoundation link guard for @available on PowerPC Darwin.
+  Our runtime check does not need it, and on 10.5 CoreFoundation loads
+  Apple's /usr/lib/libstdc++, which clashes with GCC 15's libstdc++ via
+  weak-symbol coalescing (bad frees in every C++ program's startup).
+- ppc-darwin/cxxtest.cpp: atomic_flag and std::async checks.
+---
+ clang/lib/CodeGen/CGAtomic.cpp |  7 ++++++-
+ clang/lib/CodeGen/CGObjC.cpp   |  6 ++++++
+ ppc-darwin/cxxtest.cpp         | 11 +++++++++++
+ ppc-darwin/xlink.sh            |  5 +++--
+ 4 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/clang/lib/CodeGen/CGAtomic.cpp b/clang/lib/CodeGen/CGAtomic.cpp
+index 06ef2f5b8fb6..5b4ab50c5bbb 100644
+--- a/clang/lib/CodeGen/CGAtomic.cpp
++++ b/clang/lib/CodeGen/CGAtomic.cpp
+@@ -1109,7 +1109,12 @@ RValue CodeGenFunction::EmitAtomicExpr(AtomicExpr *E) {
+       Dest = Atomics.castToAtomicIntPointer(Dest);
+   } else if (E->isCmpXChg())
+     Dest = CreateMemTemp(RValTy, "cmpxchg.bool");
+-  else if (!RValTy->isVoidType()) {
++  else if (E->getOp() == AtomicExpr::AO__atomic_test_and_set) {
++    // test_and_set operates on a byte (its pointer is void *), but its result
++    // is a bool, which can be wider than a byte (4 bytes on Darwin PowerPC):
++    // a temporary sized for the byte would be overrun by the bool's store.
++    Dest = CreateMemTemp(RValTy, "tas.bool");
++  } else if (!RValTy->isVoidType()) {
+     Dest = Atomics.CreateTempAlloca();
+     if (ShouldCastToIntPtrTy)
+       Dest = Atomics.castToAtomicIntPointer(Dest);
+diff --git a/clang/lib/CodeGen/CGObjC.cpp b/clang/lib/CodeGen/CGObjC.cpp
+index 10aad2e26938..cad3f6e015e6 100644
+--- a/clang/lib/CodeGen/CGObjC.cpp
++++ b/clang/lib/CodeGen/CGObjC.cpp
+@@ -4088,6 +4088,12 @@ void CodeGenModule::emitAtAvailableLinkGuard() {
+   // @available requires CoreFoundation only on Darwin.
+   if (!Target.getTriple().isOSDarwin())
+     return;
++  // PowerPC Darwin's runtime check (ppc-darwin/rt/os_version_check.c) reads
++  // kern.osrelease and needs no CoreFoundation. Linking CoreFoundation there
++  // is harmful: on Mac OS X 10.5 it loads Apple's /usr/lib/libstdc++, which
++  // clashes with a newer libstdc++ through weak-symbol coalescing.
++  if (Target.getTriple().isPPC())
++    return;
+   // @available doesn't need Foundation on macOS 10.15+, iOS/tvOS 13+, or
+   // watchOS 6+.
+   if (!isFoundationNeededForDarwinAvailabilityCheck(
+diff --git a/ppc-darwin/cxxtest.cpp b/ppc-darwin/cxxtest.cpp
+index 6fcb210282d7..72f7b9a70dd2 100644
+--- a/ppc-darwin/cxxtest.cpp
++++ b/ppc-darwin/cxxtest.cpp
+@@ -1,6 +1,7 @@
+ // C++ smoke test for clang on Mac OS X 10.5 PowerPC with GCC 15's libstdc++.
+ #include <algorithm>
+ #include <atomic>
++#include <future>
+ #include <cstdio>
+ #include <format>
+ #include <functional>
+@@ -159,6 +160,16 @@ int main() {
+     CHECK(e.code == 9);
+   }
+ 
++  // atomic_flag on a 4-byte bool (clang once overran its result temporary,
++  // and the optimizer then deleted everything after test_and_set).
++  std::atomic_flag flag;
++  flag.clear();
++  CHECK(!flag.test_and_set());
++  CHECK(flag.test_and_set());
++  // std::async / futures set a retrieved flag with test_and_set.
++  auto fut = std::async(std::launch::deferred, [] { return 41 + 1; });
++  CHECK(fut.get() == 42);
++
+   std::cout << (failures ? "FAILED " : "all passed ") << failures << std::endl;
+   return failures != 0;
+ }
+diff --git a/ppc-darwin/xlink.sh b/ppc-darwin/xlink.sh
+index 54a6d7d82127..10bec8e09895 100644
+--- a/ppc-darwin/xlink.sh
++++ b/ppc-darwin/xlink.sh
+@@ -1,11 +1,12 @@
+ #!/bin/sh
+ # Replay a link recorded by xcc on the mini: drop compile-only flags GCC 15 rejects
+ # at link time (clang -W/-f options, -pedantic) and -lrt (no librt on Darwin), and
+-# add the PowerPC runtime bits compiler-rt would normally provide.
++# add the PowerPC runtime bits compiler-rt would normally provide. (No
++# CoreFoundation: on 10.5 it loads Apple's libstdc++, which clashes with GCC 15's.)
+ set -e
+ cd ~/xbuild/build-ppchost
+ XCC_ROOT=$PWD; export XCC_ROOT
+-EXTRA="$XCC_ROOT/os_version_check.o -framework CoreFoundation"
++EXTRA="$XCC_ROOT/os_version_check.o"
+ sed -e "s/ '-W[^']*'//g" -e "s/ '-f[^']*'//g" -e "s/ '-pedantic'//g" -e "s/ '-lrt'//g" \
+     -e "s/ '-DNDEBUG'//g" -e "s|libatomic.a\$|libatomic.a $EXTRA|" \
+     .xcc-links/$1.sh > .xcc-links/$1.filtered.sh
+-- 
+2.50.1 (Apple Git-155)
+

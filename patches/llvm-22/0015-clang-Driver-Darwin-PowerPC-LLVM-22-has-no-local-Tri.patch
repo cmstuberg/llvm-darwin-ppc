@@ -1,0 +1,26 @@
+From df86b088142d4a6762ccc251e6ebfa8a52dd767a Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 10:29:47 -0700
+Subject: [PATCH 15/25] [clang][Driver] Darwin PowerPC: LLVM 22 has no local
+ Triple in the linker args
+
+---
+ clang/lib/Driver/ToolChains/Darwin.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+index 65938999fcc3..1c350f771c1e 100644
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -633,7 +633,7 @@ void darwin::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+   // is enabled.  Note that the target may enable the machine outliner
+   // independently of -moutline. (Not for PowerPC: its linkers, ld64-97 on
+   // Mac OS X 10.5, have no LTO plugin to hand the option to.)
+-  if (!Triple.isPPC()) {
++  if (!getToolChain().getTriple().isPPC()) {
+     CmdArgs.push_back("-mllvm");
+     CmdArgs.push_back("-enable-linkonceodr-outlining");
+   }
+-- 
+2.50.1 (Apple Git-155)
+

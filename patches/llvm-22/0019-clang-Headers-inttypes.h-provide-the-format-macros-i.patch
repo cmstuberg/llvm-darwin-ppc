@@ -1,0 +1,44 @@
+From 31890b1f7f5fb50eb547779eda2515473ccfea0d Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 12:23:43 -0700
+Subject: [PATCH 19/25] [clang][Headers] inttypes.h: provide the format macros
+ in C++
+
+C++11 [cinttypes.syn] provides PRIu64 and friends unconditionally, but a C99-era libc (Mac OS X 10.5's) only defines them in C++ when __STDC_FORMAT_MACROS is set. Define it around the system header, as stdint.h already does for the limit and constant macros.
+---
+ clang/lib/Headers/inttypes.h | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/clang/lib/Headers/inttypes.h b/clang/lib/Headers/inttypes.h
+index 5150d22f8b2e..c56a007943e3 100644
+--- a/clang/lib/Headers/inttypes.h
++++ b/clang/lib/Headers/inttypes.h
+@@ -21,8 +21,25 @@
+ #error MSVC does not have inttypes.h prior to Visual Studio 2013
+ #endif
+ 
++// C99 7.8.1 footnote 191: C++ implementations should define the format
++// macros only when __STDC_FORMAT_MACROS is defined before <inttypes.h> is
++// included. C++11 [cinttypes.syn] provides them unconditionally. As our
++// <stdint.h> does for the limit and constant macros, define it around the
++// system header in C++ mode, so a C99-era libc (e.g. Mac OS X 10.5's) works.
++#ifdef __cplusplus
++#if !defined(__STDC_FORMAT_MACROS)
++#define __STDC_FORMAT_MACROS
++#define __STDC_FORMAT_MACROS_DEFINED_BY_CLANG
++#endif
++#endif
++
+ #include_next <inttypes.h>
+ 
++#ifdef __STDC_FORMAT_MACROS_DEFINED_BY_CLANG
++#undef __STDC_FORMAT_MACROS
++#undef __STDC_FORMAT_MACROS_DEFINED_BY_CLANG
++#endif
++
+ #if defined(_MSC_VER) && _MSC_VER < 1900
+ /* MSVC headers define int32_t as int, but PRIx32 as "lx" instead of "x".
+  * This triggers format warnings, so fix it up here. */
+-- 
+2.50.1 (Apple Git-155)
+

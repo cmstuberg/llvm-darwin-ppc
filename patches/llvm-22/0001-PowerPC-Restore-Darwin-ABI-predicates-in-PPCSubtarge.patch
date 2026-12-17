@@ -1,0 +1,90 @@
+From 6b74b759f4da147345073ddb08b2e5c06049bb5f Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:43 -0700
+Subject: [PATCH 01/25] [PowerPC] Restore Darwin ABI predicates in PPCSubtarget
+ (WIP)
+
+isDarwinABI, isSVR4ABI excludes Darwin, 224-byte red zone, AIX-style
+GPR allocation order, hasLazyResolverStub. Based on the 2020 removals
+(8e1f0974c280, ebd26cc8c434).
+---
+ llvm/lib/Target/PowerPC/PPCSubtarget.cpp | 16 ++++++++++++++++
+ llvm/lib/Target/PowerPC/PPCSubtarget.h   | 21 +++++++++++++++++++--
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/llvm/lib/Target/PowerPC/PPCSubtarget.cpp b/llvm/lib/Target/PowerPC/PPCSubtarget.cpp
+index 85e022a2ba6f..2000b179b1e0 100644
+--- a/llvm/lib/Target/PowerPC/PPCSubtarget.cpp
++++ b/llvm/lib/Target/PowerPC/PPCSubtarget.cpp
+@@ -186,6 +186,22 @@ bool PPCSubtarget::useAA() const {
+ 
+ bool PPCSubtarget::enableSubRegLiveness() const { return true; }
+ 
++/// Return true if accesses to the specified global have to go through a dyld
++/// non-lazy pointer on Darwin.  This means that an extra load is required to
++/// get the address of the global.
++bool PPCSubtarget::hasLazyResolverStub(const GlobalValue *GV) const {
++  if (!isDarwinABI())
++    return false;
++  if (!TM.shouldAssumeDSOLocal(GV))
++    return true;
++  // 32-bit Mach-O has no relocation for a-b if a is undefined, even if b is
++  // in the section being relocated, so declarations and common symbols always
++  // go through a non-lazy pointer.
++  if (GV->isDeclarationForLinker() || GV->hasCommonLinkage())
++    return true;
++  return false;
++}
++
+ bool PPCSubtarget::isGVIndirectSymbol(const GlobalValue *GV) const {
+   if (isAIXABI()) {
+     if (const GlobalVariable *GVar = dyn_cast<GlobalVariable>(GV))
+diff --git a/llvm/lib/Target/PowerPC/PPCSubtarget.h b/llvm/lib/Target/PowerPC/PPCSubtarget.h
+index 7d933588025f..3ac59e70ab23 100644
+--- a/llvm/lib/Target/PowerPC/PPCSubtarget.h
++++ b/llvm/lib/Target/PowerPC/PPCSubtarget.h
+@@ -189,6 +189,10 @@ public:
+       // 288 bytes = 18*8 (FPRs) + 18*8 (GPRs, GPR13 reserved)
+       return 288;
+ 
++    // Darwin PPC32: 224 bytes (the documented Mac OS X red zone).
++    if (isDarwinABI())
++      return 224;
++
+     // AIX PPC32: 220 bytes = 18*8 (FPRs) + 19*4 (GPRs);
+     // PPC32 SVR4ABI has no redzone.
+     return isAIXABI() ? 220 : 0;
+@@ -205,7 +209,19 @@ public:
+   bool isTargetLinux() const { return getTargetTriple().isOSLinux(); }
+ 
+   bool isAIXABI() const { return getTargetTriple().isOSAIX(); }
+-  bool isSVR4ABI() const { return !isAIXABI(); }
++  /// isDarwin - True if this is any Darwin platform (Mac OS X on PowerPC).
++  bool isDarwin() const { return getTargetTriple().isOSDarwin(); }
++  /// The Darwin PowerPC ABI (Mach-O, 32-bit only).
++  bool isDarwinABI() const { return isDarwin(); }
++  bool isSVR4ABI() const { return !isAIXABI() && !isDarwinABI(); }
++  /// AIX and Darwin share the PowerOpen stack frame: a 24-byte (32-bit)
++  /// linkage area with the CR save word at 4 and the LR save word at 8.
++  bool isPowerOpenFrame() const { return isAIXABI() || isDarwinABI(); }
++
++  /// hasLazyResolverStub - Return true if accesses to the specified global
++  /// have to go through a dyld non-lazy pointer.  This means that an extra
++  /// load is required to get the address of the global.
++  bool hasLazyResolverStub(const GlobalValue *GV) const;
+   bool isELFv2ABI() const;
+ 
+   bool is64BitELFABI() const { return isSVR4ABI() && isPPC64(); }
+@@ -297,7 +313,8 @@ public:
+   unsigned getGPRAllocationOrderIdx() const {
+     if (is64BitELFABI())
+       return 1;
+-    if (isAIXABI())
++    // Darwin, like AIX, allocates callee-saved GPRs from r31 down.
++    if (isAIXABI() || isDarwinABI())
+       return 2;
+     return 0;
+   }
+-- 
+2.50.1 (Apple Git-155)
+

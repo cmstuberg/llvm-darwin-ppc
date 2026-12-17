@@ -1,0 +1,74 @@
+From 0a86fec3abfe8800eff931d60a0832363075e60f Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:10:01 -0700
+Subject: [PATCH 17/25] [clang][Driver] Accept -stdlib=macports-libstdc++
+ (MacPorts libgcc libstdc++)
+
+MacPorts passes it whenever one of its clangs builds C++ on old macOS. It selects libstdc++; run natively on PowerPC Darwin, headers come from <prefix>/include/gcc/c++ and the library from <prefix>/lib/libgcc.
+---
+ clang/lib/Driver/ToolChain.cpp         |  5 +++++
+ clang/lib/Driver/ToolChains/Darwin.cpp | 20 +++++++++++++++-----
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/clang/lib/Driver/ToolChain.cpp b/clang/lib/Driver/ToolChain.cpp
+index 337dc256a6c8..da427e5e1486 100644
+--- a/clang/lib/Driver/ToolChain.cpp
++++ b/clang/lib/Driver/ToolChain.cpp
+@@ -1400,6 +1400,11 @@ ToolChain::CXXStdlibType ToolChain::GetCXXStdlibType(const ArgList &Args) const{
+     cxxStdlibType = ToolChain::CST_Libcxx;
+   else if (LibName == "libstdc++")
+     cxxStdlibType = ToolChain::CST_Libstdcxx;
++  // MacPorts' clang ports accept this name: libstdc++ from MacPorts' libgcc
++  // (headers in <prefix>/include/gcc/c++, library in <prefix>/lib/libgcc).
++  // MacPorts passes it whenever a MacPorts clang builds C++ on old macOS.
++  else if (LibName == "macports-libstdc++")
++    cxxStdlibType = ToolChain::CST_Libstdcxx;
+   else if (LibName == "platform")
+     cxxStdlibType = GetDefaultCXXStdlibType();
+   else {
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+index 1c350f771c1e..dd3a9a297baf 100644
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -2834,15 +2834,24 @@ void AppleMachO::AddGnuCPlusPlusIncludePaths(
+ // PowerPC Darwin (10.5): a clang running natively on the Mac uses the
+ // libstdc++ of a modern GCC (MacPorts gcc15 by default) rather than Apple's
+ // libstdc++ 4.0, so its C++ code mixes freely with what that GCC builds.
+-// Returns "<prefix>/include/gcc<N>" if this applies, else "".
++// With -stdlib=macports-libstdc++ (MacPorts' name for its libgcc's libstdc++)
++// the headers are the version-neutral <prefix>/include/gcc/c++ instead.
++// Returns "<prefix>/include/gcc<N>" (or ".../gcc") if this applies, else "".
++static bool wantsMacPortsLibstdcxx(const llvm::opt::ArgList &Args) {
++  const llvm::opt::Arg *A = Args.getLastArg(options::OPT_stdlib_EQ);
++  return A && StringRef(A->getValue()) == "macports-libstdc++";
++}
++
+ static std::string ppcDarwinGCCIncludeRoot(llvm::vfs::FileSystem &VFS,
+-                                           const llvm::Triple &Target) {
++                                           const llvm::Triple &Target,
++                                           bool MacPortsName = false) {
+   if (!Target.isPPC() || !Target.isOSDarwin())
+     return "";
+   if (!llvm::Triple(llvm::sys::getProcessTriple()).isPPC())
+     return ""; // cross compiling: the caller supplies its own paths
+-  std::string Root = std::string(CLANG_PPC_DARWIN_GCC_PREFIX) + "/include/gcc" +
+-                     CLANG_PPC_DARWIN_GCC_VERSION;
++  std::string Root = std::string(CLANG_PPC_DARWIN_GCC_PREFIX) + "/include/gcc";
++  if (!MacPortsName || !VFS.exists(Root + "/c++"))
++    Root += CLANG_PPC_DARWIN_GCC_VERSION;
+   return VFS.exists(Root + "/c++") ? Root : "";
+ }
+ 
+@@ -2893,7 +2902,8 @@ void DarwinClang::AddGnuCPlusPlusIncludePaths(
+     break;
+ 
+   case llvm::Triple::ppc: {
+-    std::string Root = ppcDarwinGCCIncludeRoot(getVFS(), getTriple());
++    std::string Root = ppcDarwinGCCIncludeRoot(getVFS(), getTriple(),
++                                               wantsMacPortsLibstdcxx(DriverArgs));
+     if (!Root.empty())
+       IsBaseFound = AddGnuCPlusPlusIncludePaths(
+           DriverArgs, CC1Args, llvm::SmallString<128>(Root), "c++",
+-- 
+2.50.1 (Apple Git-155)
+

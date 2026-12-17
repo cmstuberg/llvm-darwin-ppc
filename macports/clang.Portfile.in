@@ -1,0 +1,40 @@
+# -*- coding: utf-8; mode: tcl; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- vim:fenc=utf-8:ft=tcl:et:sw=4:ts=4:sts=4
+
+# clang @V@ for Mac OS X 10.5 PowerPC, from the Darwin PowerPC fork
+# (github.com/cmstuberg/llvm-darwin-ppc): clang, clang-tools-extra (clangd,
+# clang-tidy, clang-format, ...) and lld, prebuilt, in the stock port's layout.
+# Run on the Mac, clang uses MacPorts GCC 15's libstdc++ by default and accepts
+# -stdlib=macports-libstdc++.
+
+PortSystem          1.0
+
+name                clang-@V@
+version             @VERSION@
+revision            0
+categories          lang
+license             Apache-2 NCSA
+maintainers         nomaintainer
+platforms           {darwin == 9}
+supported_archs     ppc
+description         clang @V@ (Darwin PowerPC fork), prebuilt
+long_description    {*}${description}: C, C++ and Objective-C compiler, \
+                    clang-tools-extra and lld, with the PowerPC Darwin target restored.
+
+set llvm_version    @V@
+set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
+set ppc_llvm_stage  @STAGE@${llvm_dir}
+
+source ${filespath}/common.tcl
+
+depends_lib         port:llvm-${llvm_version} port:libgcc15 port:gcc15 port:legacy-support
+
+distfiles
+use_configure       no
+build {}
+
+destroot {
+    xinstall -d ${destroot}${llvm_dir} ${destroot}${prefix}/bin
+    set n [ppc_install_part ${ppc_llvm_stage} ${destroot}${llvm_dir} \
+               ${destroot}${prefix}/bin mp-${llvm_version} 1]
+    ui_debug "clang-${llvm_version}: installed ${n} files"
+}

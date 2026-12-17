@@ -1,0 +1,30 @@
+From 9d4496e22d83787a52e94fed7f562069cb483218 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 12:29:21 -0700
+Subject: [PATCH 18/22] [clang] Darwin PowerPC: atomic load/store may use
+ libatomic
+
+Before 10.9 Darwin has no __atomic_* in libSystem, so clang rejects atomic loads and stores that need a library call. On PowerPC those come from GCC's libatomic, as for GCC-built code (MacPorts links -latomic), and 32-bit PowerPC needs them for every 64-bit atomic.
+---
+ clang/lib/AST/ASTContext.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/clang/lib/AST/ASTContext.cpp b/clang/lib/AST/ASTContext.cpp
+index 2228811546c0..d345bfa35e20 100644
+--- a/clang/lib/AST/ASTContext.cpp
++++ b/clang/lib/AST/ASTContext.cpp
+@@ -13936,6 +13936,11 @@ bool ASTContext::AtomicUsesUnsupportedLibcall(const AtomicExpr *E) const {
+       !(T.isMacOSX() && T.isOSVersionLT(10, 9)))
+     return false;
+ 
++  // PowerPC Darwin (10.5 and earlier) gets the __atomic_* library calls from
++  // GCC's libatomic, as GCC-built code does (MacPorts links -latomic there).
++  if (T.isPPC())
++    return false;
++
+   QualType AtomicTy = E->getPtr()->getType()->getPointeeType();
+   CharUnits sizeChars = getTypeSizeInChars(AtomicTy);
+   uint64_t Size = sizeChars.getQuantity();
+-- 
+2.50.1 (Apple Git-155)
+

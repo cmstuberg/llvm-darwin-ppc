@@ -1,7 +1,7 @@
 From 005f4f31588dc260ed1dcc6ef7adc19ebb468b5d Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:53 -0700
-Subject: [PATCH 13/14] [clang][Driver] PowerPC Darwin: GCC libstdc++ by
+Subject: [PATCH 13/22] [clang][Driver] PowerPC Darwin: GCC libstdc++ by
  default; MacPorts names
 
 * Default to libstdc++ on PowerPC Darwin (there is no libc++ on 10.5).

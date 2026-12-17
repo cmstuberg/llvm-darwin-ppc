@@ -1,0 +1,58 @@
+# -*- coding: utf-8; mode: tcl; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- vim:fenc=utf-8:ft=tcl:et:sw=4:ts=4:sts=4
+
+# LLVM @V@ for Mac OS X 10.5 PowerPC, from the Darwin PowerPC fork
+# (github.com/cmstuberg/llvm-darwin-ppc). MacPorts' own llvm-@V@ does not build
+# on PowerPC: LLVM dropped Darwin PowerPC in 2018-2025. This port installs the
+# fork's prebuilt tree in the same layout as the stock port: all targets,
+# libLLVM.dylib, the LLVM tools and CMake package. clang, clang-tools-extra and
+# lld are in clang-@V@.
+
+PortSystem          1.0
+
+name                llvm-@V@
+version             @VERSION@
+revision            0
+categories          lang
+license             Apache-2 NCSA
+maintainers         nomaintainer
+platforms           {darwin == 9}
+supported_archs     ppc
+description         LLVM @V@ (Darwin PowerPC fork), prebuilt
+long_description    {*}${description}: libraries, headers and tools with the \
+                    PowerPC Darwin target restored, for ports that depend on llvm-@V@.
+
+set llvm_version    @V@
+set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
+# Where the installed tree (the DESTDIR of the fork's host build) was unpacked.
+set ppc_llvm_stage  @STAGE@${llvm_dir}
+
+source ${filespath}/common.tcl
+
+# Built against GCC 15's libstdc++ (libgcc15 provides the runtime).
+depends_lib         port:libgcc15 port:gcc15 port:legacy-support
+
+distfiles
+use_configure       no
+build {}
+
+destroot {
+    xinstall -d ${destroot}${llvm_dir} ${destroot}${prefix}/bin
+    set n [ppc_install_part ${ppc_llvm_stage} ${destroot}${llvm_dir} \
+               ${destroot}${prefix}/bin mp-${llvm_version} 0]
+    ui_debug "llvm-${llvm_version}: installed ${n} files"
+
+    # On 10.5 PowerPC, code using LLVM also needs: 64-bit atomics (GCC 15's
+    # libatomic), newer libc calls (legacy-support) and __builtin_available's
+    # runtime check (libLLVMPPCDarwinSupport.a, until compiler-rt builds). Not
+    # CoreFoundation: on 10.5 it loads Apple's libstdc++, which clashes with GCC 15's.
+    set f [open ${destroot}${llvm_dir}/lib/cmake/llvm/LLVMConfig.cmake a]
+    puts $f ""
+    puts $f "# Darwin PowerPC (Mac OS X 10.5): link support LLVM's code relies on."
+    puts $f "if(TARGET LLVMSupport)"
+    puts $f "  set_property(TARGET LLVMSupport APPEND PROPERTY INTERFACE_LINK_LIBRARIES"
+    puts $f "    \"${llvm_dir}/lib/libLLVMPPCDarwinSupport.a\""
+    puts $f "    \"${prefix}/lib/libMacportsLegacySupport.a\""
+    puts $f "    \"${prefix}/lib/gcc15/libatomic.a\")"
+    puts $f "endif()"
+    close $f
+}

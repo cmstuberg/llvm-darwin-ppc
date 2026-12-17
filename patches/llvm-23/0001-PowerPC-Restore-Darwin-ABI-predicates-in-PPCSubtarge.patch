@@ -1,7 +1,7 @@
 From 192867b1b5d7fac045949f962f2bb1ee34669f9f Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:43 -0700
-Subject: [PATCH 01/14] [PowerPC] Restore Darwin ABI predicates in PPCSubtarget
+Subject: [PATCH 01/22] [PowerPC] Restore Darwin ABI predicates in PPCSubtarget
  (WIP)
 
 isDarwinABI, isSVR4ABI excludes Darwin, 224-byte red zone, AIX-style

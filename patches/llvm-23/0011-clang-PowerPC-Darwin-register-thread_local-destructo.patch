@@ -1,7 +1,7 @@
 From 6c6497468e89455db599cf612707ce7239432642 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:51 -0700
-Subject: [PATCH 11/14] [clang][PowerPC] Darwin: register thread_local
+Subject: [PATCH 11/22] [clang][PowerPC] Darwin: register thread_local
  destructors with __cxa_thread_atexit
 
 10.5 has no native TLS and no _tlv_atexit; with emulated TLS the

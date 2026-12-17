@@ -1,0 +1,29 @@
+From d7f182f5992fd4ddb5bf01c21cc216d578a4b99b Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 12:31:19 -0700
+Subject: [PATCH 21/25] [clang][PowerPC] Darwin: power first-member rule sees
+ through _Atomic
+
+GCC raises struct { _Atomic uint64_t x; char c; } (and _Atomic double, _Atomic of a raised struct) to 8 like the plain type; clang now matches (16 bytes, not 12).
+---
+ clang/lib/AST/RecordLayoutBuilder.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/clang/lib/AST/RecordLayoutBuilder.cpp b/clang/lib/AST/RecordLayoutBuilder.cpp
+index e3fce19cdf7d..484d8e4c38e5 100644
+--- a/clang/lib/AST/RecordLayoutBuilder.cpp
++++ b/clang/lib/AST/RecordLayoutBuilder.cpp
+@@ -2093,6 +2093,10 @@ void ItaniumRecordLayoutBuilder::LayoutField(const FieldDecl *D,
+     };
+ 
+     const Type *BaseTy = D->getType()->getBaseElementTypeUnsafe();
++    // Darwin PowerPC: GCC applies the rule to _Atomic T as to T.
++    if (Context.getTargetInfo().getTriple().isOSDarwin())
++      if (const AtomicType *ATy = BaseTy->getAs<AtomicType>())
++        BaseTy = ATy->getValueType()->getBaseElementTypeUnsafe();
+     if (const ComplexType *CTy = BaseTy->getAs<ComplexType>()) {
+       performBuiltinTypeAlignmentUpgrade(
+           CTy->getElementType()->castAs<BuiltinType>());
+-- 
+2.50.1 (Apple Git-155)
+

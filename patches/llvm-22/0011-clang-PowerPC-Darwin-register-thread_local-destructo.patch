@@ -1,0 +1,31 @@
+From 39cc9892037ba4e6bf4348c13d0f1446dd1b95b2 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 09:04:51 -0700
+Subject: [PATCH 11/25] [clang][PowerPC] Darwin: register thread_local
+ destructors with __cxa_thread_atexit
+
+10.5 has no native TLS and no _tlv_atexit; with emulated TLS the
+destructors go through libstdc++'s __cxa_thread_atexit, as GCC does.
+---
+ clang/lib/CodeGen/ItaniumCXXABI.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/clang/lib/CodeGen/ItaniumCXXABI.cpp b/clang/lib/CodeGen/ItaniumCXXABI.cpp
+index 63cb4b698991..33f54a24745f 100644
+--- a/clang/lib/CodeGen/ItaniumCXXABI.cpp
++++ b/clang/lib/CodeGen/ItaniumCXXABI.cpp
+@@ -2926,7 +2926,10 @@ static void emitGlobalDtorWithCXAAtExit(CodeGenFunction &CGF,
+   const char *Name = "__cxa_atexit";
+   if (TLS) {
+     const llvm::Triple &T = CGF.getTarget().getTriple();
+-    Name = T.isOSDarwin() ?  "_tlv_atexit" : "__cxa_thread_atexit";
++    // Darwin PowerPC (10.5) has no native TLS and no _tlv_atexit; its
++    // emulated TLS pairs with libstdc++'s __cxa_thread_atexit, as in GCC.
++    Name = T.isOSDarwin() && !T.isPPC() ? "_tlv_atexit"
++                                         : "__cxa_thread_atexit";
+   }
+ 
+   // We're assuming that the destructor function is something we can
+-- 
+2.50.1 (Apple Git-155)
+
