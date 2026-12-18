@@ -72,7 +72,8 @@ destroot {
     ui_debug "llvm-${llvm_version}: installed ${n} files"
 
     # On 10.5 PowerPC, code using LLVM also needs: 64-bit atomics (GCC 15's
-    # libatomic), newer libc calls (legacy-support) and __builtin_available's
+    # libatomic, the shared one: the static .a needs GCC-internal save/restore
+    # helpers that only gcc's own driver links), newer libc calls (legacy-support) and __builtin_available's
     # runtime check (libLLVMPPCDarwinSupport.a, until compiler-rt builds). Not
     # CoreFoundation: on 10.5 it loads Apple's libstdc++, which clashes with GCC 15's.
     set f [open ${destroot}${llvm_dir}/lib/cmake/llvm/LLVMConfig.cmake a]
@@ -82,7 +83,7 @@ destroot {
     puts $f "  set_property(TARGET LLVMSupport APPEND PROPERTY INTERFACE_LINK_LIBRARIES"
     puts $f "    \"${llvm_dir}/lib/libLLVMPPCDarwinSupport.a\""
     puts $f "    \"${prefix}/lib/libMacportsLegacySupport.a\""
-    puts $f "    \"${prefix}/lib/gcc15/libatomic.a\")"
+    puts $f "    \"${prefix}/lib/libgcc/libatomic.dylib\")"
     puts $f "endif()"
     close $f
 }
