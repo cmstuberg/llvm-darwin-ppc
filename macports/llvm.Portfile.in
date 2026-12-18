@@ -23,15 +23,45 @@ long_description    {*}${description}: libraries, headers and tools with the \
 
 set llvm_version    @V@
 set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
-# Where the installed tree (the DESTDIR of the fork's host build) was unpacked.
-set ppc_llvm_stage  @STAGE@${llvm_dir}
+# The prebuilt tree, from a llvm-darwin-ppc release. Both llvm-NN and clang-NN
+# use the same archive (one download, shared through dist_subdir).
+set ppc_build       @BUILD@
+master_sites        https://github.com/cmstuberg/llvm-darwin-ppc/releases/download/llvm-${version}-ppc${ppc_build}/
+distname            llvm-${version}-darwin9-ppc
+dist_subdir         llvm-${llvm_version}
+use_xz              yes
+extract.mkdir       yes
+checksums           rmd160  @RMD@ \
+                    sha256  @SHA@ \
+                    size    @SIZE@
+set ppc_llvm_stage  ${worksrcpath}/opt/local/libexec/llvm-${llvm_version}
+
+# MacPorts base on 10.5 fetches with Apple's libcurl, which cannot do the TLS
+# GitHub requires; download with MacPorts' curl instead. The checksum phase
+# still verifies the file as usual.
+depends_fetch-append port:curl
+fetch {
+    set ppc_file ${distpath}/${distname}${extract.suffix}
+    if {![file exists ${ppc_file}]} {
+        file mkdir ${distpath}
+        system "${prefix}/bin/curl -fL --retry 3 -o [shellescape ${ppc_file}.part] [shellescape [lindex ${master_sites} 0]${distname}${extract.suffix}]"
+        file rename -force ${ppc_file}.part ${ppc_file}
+    }
+}
+
+# The tree is built for /opt/local (paths to GCC 15 and MacPorts' runtime are
+# compiled in).
+pre-fetch {
+    if {${prefix} ne "/opt/local"} {
+        return -code error "${name} is prebuilt for the /opt/local prefix"
+    }
+}
 
 source ${filespath}/common.tcl
 
 # Built against GCC 15's libstdc++ (libgcc15 provides the runtime).
 depends_lib         port:libgcc15 port:gcc15 port:legacy-support
 
-distfiles
 use_configure       no
 build {}
 
