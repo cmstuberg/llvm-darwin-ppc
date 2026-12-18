@@ -9,7 +9,8 @@ H=$HOME/llvm-ppc
 if [ "$V" = 23 ]; then SRC=$H/src; NAT=$H/build; OUT=$H/build-ppchost
 else SRC=$H/src-$V; NAT=$H/build-$V; OUT=$H/build-ppchost-$V; fi
 export PATH=/opt/local/bin:$PATH XCC_BUILD=$OUT
-nice ninja -C "$NAT" llvm-tblgen clang-tblgen clang-tidy-confusable-chars-gen > /dev/null
+nice ninja -C "$NAT" llvm-tblgen clang-tblgen clang-tidy-confusable-chars-gen \
+  mlir-tblgen mlir-pdll mlir-src-sharder mlir-linalg-ods-yaml-gen mlir-irdl-to-cpp > /dev/null
 cmake -G Ninja -S "$SRC/llvm" -B "$OUT" \
   -DCMAKE_C_COMPILER=$H/bin/xcc -DCMAKE_CXX_COMPILER=$H/bin/xc++ \
   -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=powerpc \
@@ -19,10 +20,13 @@ cmake -G Ninja -S "$SRC/llvm" -B "$OUT" \
   -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON \
   -DCMAKE_INSTALL_PREFIX=/opt/local/libexec/llvm-$V -DLIBCLANG_LIBRARY_VERSION=$V \
   -DLLVM_HOST_TRIPLE=powerpc-apple-darwin9 -DLLVM_DEFAULT_TARGET_TRIPLE=powerpc-apple-darwin9 \
-  -DLLVM_TARGETS_TO_BUILD=all -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra;lld" \
+  -DLLVM_TARGETS_TO_BUILD=all -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra;lld;mlir" \
   -DLLVM_TABLEGEN=$NAT/bin/llvm-tblgen -DCLANG_TABLEGEN=$NAT/bin/clang-tblgen \
   -DLLVM_NATIVE_TOOL_DIR=$NAT/bin \
   -DCLANG_TIDY_CONFUSABLE_CHARS_GEN=$NAT/bin/clang-tidy-confusable-chars-gen \
+  -DMLIR_TABLEGEN=$NAT/bin/mlir-tblgen -DMLIR_PDLL_TABLEGEN=$NAT/bin/mlir-pdll \
+  -DMLIR_SRC_SHARDER_TABLEGEN=$NAT/bin/mlir-src-sharder \
+  -DMLIR_LINALG_ODS_YAML_GEN=$NAT/bin/mlir-linalg-ods-yaml-gen -DMLIR_IRDL_TO_CPP=$NAT/bin/mlir-irdl-to-cpp \
   -DHOST_LINK_VERSION=97 -DHAVE_LIBRT=OFF -DGLIBCXX_USE_CXX11_ABI=OFF \
   -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DLLVM_PARALLEL_LINK_JOBS=1 \
   -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \

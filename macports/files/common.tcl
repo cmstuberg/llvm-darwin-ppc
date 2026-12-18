@@ -1,34 +1,50 @@
 # Shared by the llvm-NN and clang-NN Portfiles (Darwin PowerPC fork).
-# Which paths of the installed tree belong to the clang port (as in MacPorts'
-# own split: clang, clang-tools-extra and lld go with clang).
-proc ppc_owned_by_clang {rel} {
+# Which port a path of the installed tree belongs to, as in MacPorts' own split:
+# clang, clang-tools-extra and lld go with clang; MLIR is its own port;
+# everything else is llvm.
+proc ppc_owner {rel} {
     set parts [file split $rel]
     set top [lindex $parts 0]
     set name [lindex $parts end]
+    set second [lindex $parts 1]
     switch -- $top {
         bin {
-            return [regexp {^(clang.*|c-index-test|diagtool|find-all-symbols|git-clang-format|hmaptool|modularize|pp-trace|run-clang-tidy|amdgpu-arch|nvptx-arch|offload-arch|ld\.lld|ld64\.lld|lld|lld-link|wasm-ld)$} $name]
+            if {[regexp {^(mlir-.*|tblgen-lsp-server|tblgen-to-irdl)$} $name]} { return mlir }
+            if {[regexp {^(clang.*|c-index-test|diagtool|find-all-symbols|git-clang-format|hmaptool|modularize|pp-trace|run-clang-tidy|amdgpu-arch|nvptx-arch|offload-arch|ld\.lld|ld64\.lld|lld|lld-link|wasm-ld)$} $name]} { return clang }
         }
-        include { return [expr {[lindex $parts 1] in {clang clang-c clang-tidy lld}}] }
-        share   { return [expr {[lindex $parts 1] in {clang clang-doc}}] }
+        include {
+            if {$second in {mlir mlir-c}} { return mlir }
+            if {$second in {clang clang-c clang-tidy lld}} { return clang }
+        }
+        share {
+            if {$second eq "mlir"} { return mlir }
+            if {$second in {clang clang-doc}} { return clang }
+        }
         lib {
-            set second [lindex $parts 1]
-            if {$second eq "cmake"} { return [expr {[lindex $parts 2] in {clang lld}}] }
-            if {$second eq "clang"} { return 1 }
-            return [regexp {^(libclang.*|liblld.*|libfindAllSymbols\.a)$} $second]
+            if {$second eq "cmake"} {
+                set third [lindex $parts 2]
+                if {$third eq "mlir"} { return mlir }
+                if {$third in {clang lld}} { return clang }
+                return llvm
+            }
+            if {$second eq "clang"} { return clang }
+            if {[regexp {^(libMLIR.*|libmlir_.*)$} $second]} { return mlir }
+            if {$second eq "objects-Release" && [string match obj.MLIR* [lindex $parts 2]]} { return mlir }
+            if {[regexp {^(libclang.*|liblld.*|libfindAllSymbols\.a)$} $second]} { return clang }
         }
     }
-    return 0
+    return llvm
 }
 
-# Copy the part of the tree at $stage selected by $want (1: clang's, 0: llvm's)
+# Copy the part of the tree at $stage that belongs to port $want
 # into $dest, and link every program into ${prefix}/bin with an -mp-NN suffix.
 proc ppc_install_part {stage dest bindest suffix want} {
+    # want: llvm, clang or mlir
     set n 0
     foreach top {bin include lib share} {
         if {![file isdirectory $stage/$top]} continue
         foreach f [ppc_walk $stage $top] {
-            if {[ppc_owned_by_clang $f] != $want} continue
+            if {[ppc_owner $f] ne $want} continue
             set src $stage/$f
             set dst $dest/$f
             file mkdir [file dirname $dst]

@@ -68,7 +68,7 @@ build {}
 destroot {
     xinstall -d ${destroot}${llvm_dir} ${destroot}${prefix}/bin
     set n [ppc_install_part ${ppc_llvm_stage} ${destroot}${llvm_dir} \
-               ${destroot}${prefix}/bin mp-${llvm_version} 0]
+               ${destroot}${prefix}/bin mp-${llvm_version} llvm]
     ui_debug "llvm-${llvm_version}: installed ${n} files"
 
     # On 10.5 PowerPC, code using LLVM also needs: 64-bit atomics (GCC 15's

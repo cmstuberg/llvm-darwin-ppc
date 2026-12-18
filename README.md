@@ -115,7 +115,7 @@ each link step as a script. The build tree then goes to the PowerPC Mac, where
 `ppc-darwin/xlink.sh` replays the links with GCC 15 and ld64-97: link
 `libLLVM` first, then `libclang-cpp`, then the other libraries, then the tools.
 `configure-ppchost.sh NN` has the full CMake configuration (all targets,
-clang-tools-extra, lld, tools, dylibs, `HOST_LINK_VERSION=97`,
+clang-tools-extra, lld, MLIR, tools, dylibs, `HOST_LINK_VERSION=97`,
 `GLIBCXX_USE_CXX11_ABI=OFF`, prefix `/opt/local/libexec/llvm-NN`; it expects the
 checkouts and builds in `~/llvm-ppc`). Note that CMake link checks always pass
 while links are only recorded, which is why `xlink.sh` drops a few linker
@@ -133,10 +133,14 @@ works with no extra flags.
 
 The ports for users live in the [ppc-ports](https://github.com/cmstuberg/ppc-ports)
 overlay. `macports/` here has the templates they are generated from:
-`llvm.Portfile.in` and `clang.Portfile.in` (with `files/common.tcl`, which splits
-the installed tree between `llvm-NN` and `clang-NN` as MacPorts does: clang,
-clang-tools-extra and lld go with clang), and `devel/include-what-you-use`,
-MacPorts' Portfile adjusted for 10.5.
+`llvm.Portfile.in`, `clang.Portfile.in` and `mlir.Portfile.in` (with
+`files/common.tcl`, which splits the installed tree between `llvm-NN`, `clang-NN`
+and `mlir-NN` as MacPorts does: clang, clang-tools-extra and lld go with clang),
+`libclc.Portfile.in` (built on the Mac with clang), and
+`devel/include-what-you-use`, MacPorts' Portfile adjusted for 10.5.
+`package.sh` cuts an assembled tree into the per-port release archives with the
+same classifier. Releases: `llvm-NN.x.y-ppcB` (LLVM, clang, tools) and
+`mlir-NN.x.y-ppcB` (MLIR) for 22.1.8 and 23.1.8.
 
 ## Checking the ABI
 

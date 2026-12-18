@@ -1,0 +1,69 @@
+# -*- coding: utf-8; mode: tcl; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- vim:fenc=utf-8:ft=tcl:et:sw=4:ts=4:sts=4
+
+# MLIR @V@ for Mac OS X 10.5 PowerPC, from the Darwin PowerPC fork
+# (github.com/cmstuberg/llvm-darwin-ppc): the MLIR libraries, tools and CMake
+# package, prebuilt, in the stock mlir-@V@ port's layout. Uses llvm-@V@'s
+# libLLVM.
+
+PortSystem          1.0
+
+name                mlir-@V@
+version             @VERSION@
+revision            0
+categories          lang
+license             Apache-2 NCSA
+maintainers         nomaintainer
+platforms           {darwin == 9}
+supported_archs     ppc
+description         MLIR @V@ (Darwin PowerPC fork), prebuilt
+long_description    {*}${description}: the Multi-Level IR compiler framework, \
+                    for ports that depend on mlir-@V@.
+
+set llvm_version    @V@
+set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
+# The prebuilt MLIR part of the tree, from its own llvm-darwin-ppc release.
+set ppc_build       @BUILD@
+master_sites        https://github.com/cmstuberg/llvm-darwin-ppc/releases/download/mlir-${version}-ppc${ppc_build}/
+distname            mlir-${version}-darwin9-ppc
+dist_subdir         mlir-${llvm_version}
+use_xz              yes
+extract.mkdir       yes
+checksums           rmd160  @RMD@ \
+                    sha256  @SHA@ \
+                    size    @SIZE@
+set ppc_llvm_stage  ${worksrcpath}/opt/local/libexec/llvm-${llvm_version}
+
+# MacPorts base on 10.5 fetches with Apple's libcurl, which cannot do the TLS
+# GitHub requires; download with MacPorts' curl instead. The checksum phase
+# still verifies the file as usual.
+depends_fetch-append port:curl
+fetch {
+    set ppc_file ${distpath}/${distname}${extract.suffix}
+    if {![file exists ${ppc_file}]} {
+        file mkdir ${distpath}
+        system "${prefix}/bin/curl -fL --retry 3 -o [shellescape ${ppc_file}.part] [shellescape [lindex ${master_sites} 0]${distname}${extract.suffix}]"
+        file rename -force ${ppc_file}.part ${ppc_file}
+    }
+}
+
+# The tree is built for /opt/local (paths to GCC 15 and MacPorts' runtime are
+# compiled in).
+pre-fetch {
+    if {${prefix} ne "/opt/local"} {
+        return -code error "${name} is prebuilt for the /opt/local prefix"
+    }
+}
+
+source ${filespath}/common.tcl
+
+depends_lib         port:llvm-${llvm_version} port:libgcc15 port:gcc15 port:legacy-support
+
+use_configure       no
+build {}
+
+destroot {
+    xinstall -d ${destroot}${llvm_dir} ${destroot}${prefix}/bin
+    set n [ppc_install_part ${ppc_llvm_stage} ${destroot}${llvm_dir} \
+               ${destroot}${prefix}/bin mp-${llvm_version} mlir]
+    ui_debug "mlir-${llvm_version}: installed ${n} files"
+}

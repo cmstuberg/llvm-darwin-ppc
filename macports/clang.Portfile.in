@@ -66,6 +66,6 @@ build {}
 destroot {
     xinstall -d ${destroot}${llvm_dir} ${destroot}${prefix}/bin
     set n [ppc_install_part ${ppc_llvm_stage} ${destroot}${llvm_dir} \
-               ${destroot}${prefix}/bin mp-${llvm_version} 1]
+               ${destroot}${prefix}/bin mp-${llvm_version} clang]
     ui_debug "clang-${llvm_version}: installed ${n} files"
 }
