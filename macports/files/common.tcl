@@ -9,10 +9,12 @@ proc ppc_owner {rel} {
     set second [lindex $parts 1]
     switch -- $top {
         bin {
+            if {[regexp {^(flang|flang-[0-9]+|flang-new|bbc|f18-parse-demo|fir-lsp-server|fir-opt|tco)$} $name]} { return flang }
             if {[regexp {^(mlir-.*|tblgen-lsp-server|tblgen-to-irdl)$} $name]} { return mlir }
             if {[regexp {^(clang.*|c-index-test|diagtool|find-all-symbols|git-clang-format|hmaptool|modularize|pp-trace|run-clang-tidy|amdgpu-arch|nvptx-arch|offload-arch|ld\.lld|ld64\.lld|lld|lld-link|wasm-ld)$} $name]} { return clang }
         }
         include {
+            if {$second in {flang flang-rt}} { return flang }
             if {$second in {mlir mlir-c}} { return mlir }
             if {$second in {clang clang-c clang-tidy lld}} { return clang }
         }
@@ -23,11 +25,17 @@ proc ppc_owner {rel} {
         lib {
             if {$second eq "cmake"} {
                 set third [lindex $parts 2]
+                if {$third eq "flang"} { return flang }
                 if {$third eq "mlir"} { return mlir }
                 if {$third in {clang lld}} { return clang }
                 return llvm
             }
-            if {$second eq "clang"} { return clang }
+            if {$second eq "clang"} {
+                # Fortran intrinsic modules and the Fortran runtime
+                if {[lindex $parts 3] eq "finclude" || [string match libflang_rt* $name]} { return flang }
+                return clang
+            }
+            if {[regexp {^(libCUF.*|libFIR.*|libflang.*|libFlang.*|libFortran.*|libHLFIR.*|libMIF.*)$} $second]} { return flang }
             if {[regexp {^(libMLIR.*|libmlir_.*)$} $second]} { return mlir }
             if {$second eq "objects-Release" && [string match obj.MLIR* [lindex $parts 2]]} { return mlir }
             if {[regexp {^(libclang.*|liblld.*|libfindAllSymbols\.a)$} $second]} { return clang }
@@ -39,7 +47,7 @@ proc ppc_owner {rel} {
 # Copy the part of the tree at $stage that belongs to port $want
 # into $dest, and link every program into ${prefix}/bin with an -mp-NN suffix.
 proc ppc_install_part {stage dest bindest suffix want} {
-    # want: llvm, clang or mlir
+    # want: llvm, clang, mlir or flang
     set n 0
     foreach top {bin include lib share} {
         if {![file isdirectory $stage/$top]} continue

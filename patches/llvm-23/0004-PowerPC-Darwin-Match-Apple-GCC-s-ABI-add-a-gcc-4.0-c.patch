@@ -1,7 +1,7 @@
 From b1d975e80e766a19bb252d2d7b3fa90f641515dc Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:46 -0700
-Subject: [PATCH 04/22] [PowerPC][Darwin] Match Apple GCC's ABI; add a gcc-4.0
+Subject: [PATCH 04/30] [PowerPC][Darwin] Match Apple GCC's ABI; add a gcc-4.0
  cross-check
 
 clang now agrees with Apple gcc-4.0 on all 122 generated cases (layouts,
@@ -412,6 +412,3 @@ index 000000000000..69eee3725d18
 +$G caller-clang.o callee-gcc.o -o cg && echo "== clang caller -> gcc callee" && ./cg | tail -30
 +$G caller-gcc.o callee-clang.o -o gc && echo "== gcc caller -> clang callee" && ./gc | tail -30
 +$G caller-clang.o callee-clang.o -o cc && echo "== clang->clang" && ./cc | tail -10
--- 
-2.50.1 (Apple Git-155)
-

@@ -1,0 +1,69 @@
+From 5a318aff1fe3ec0ea7af493d7995258cdff6016f Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:10:52 -0700
+Subject: [PATCH 24/30] [flang-rt] Build for Mac OS X 10.5 (PowerPC)
+
+Honour CMAKE_OSX_DEPLOYMENT_TARGET instead of forcing -mmacosx-version-min=10.7. On 10.5, which has no posix_memalign, over-aligned allocations use valloc (page aligned, released by free); declare it, since strict POSIX modes hide it in the 10.5 SDK.
+---
+ flang-rt/cmake/modules/AddFlangRT.cmake         |  7 ++++++-
+ .../flang-rt/runtime/allocator-registry.h       | 17 +++++++++++++++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/flang-rt/cmake/modules/AddFlangRT.cmake b/flang-rt/cmake/modules/AddFlangRT.cmake
+index 7906053516e9..f56bc7526036 100644
+--- a/flang-rt/cmake/modules/AddFlangRT.cmake
++++ b/flang-rt/cmake/modules/AddFlangRT.cmake
+@@ -228,7 +228,12 @@ function (add_flangrt_library name)
+  set(TARGET_FLAGS)
+   if(APPLE)
+     set(DARWIN_EMBEDDED_PLATFORMS)
+-    set(DARWIN_osx_BUILTIN_MIN_VER 10.7)
++    # Honour an explicit deployment target (e.g. 10.5 for PowerPC Macs).
++    if(CMAKE_OSX_DEPLOYMENT_TARGET)
++      set(DARWIN_osx_BUILTIN_MIN_VER ${CMAKE_OSX_DEPLOYMENT_TARGET})
++    else()
++      set(DARWIN_osx_BUILTIN_MIN_VER 10.7)
++    endif()
+     set(DARWIN_osx_BUILTIN_MIN_VER_FLAG
+         -mmacosx-version-min=${DARWIN_osx_BUILTIN_MIN_VER})
+   endif()
+diff --git a/flang-rt/include/flang-rt/runtime/allocator-registry.h b/flang-rt/include/flang-rt/runtime/allocator-registry.h
+index 8f7eea7e65c0..2773bf11dc8e 100644
+--- a/flang-rt/include/flang-rt/runtime/allocator-registry.h
++++ b/flang-rt/include/flang-rt/runtime/allocator-registry.h
+@@ -28,6 +28,13 @@ typedef struct Allocator_t {
+   FreeFct free{nullptr};
+ } Allocator_t;
+ 
++#if defined(__APPLE__) && \
++    defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
++    __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 1060
++// In libSystem, but hidden by strict POSIX modes in the 10.5 SDK's stdlib.h.
++extern "C" void *valloc(std::size_t);
++#endif
++
+ static RT_API_ATTRS void *MallocWrapper(std::size_t size,
+     [[maybe_unused]] std::size_t alignment, [[maybe_unused]] std::int64_t *) {
+ #if !defined(RT_DEVICE_COMPILATION) && !defined(_WIN32)
+@@ -38,11 +45,21 @@ static RT_API_ATTRS void *MallocWrapper(std::size_t size,
+     // std::aligned_alloc is only available on macOS 10.15 and newer, but
+     // flang-rt is built with an older deployment target. posix_memalign is
+     // available on all supported macOS versions.
++#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
++    __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 1060
++    // Mac OS X 10.5 has no posix_memalign; valloc returns page-aligned
++    // memory that free() releases, which covers alignments up to a page.
++    if (alignment > 4096) {
++      return nullptr;
++    }
++    return valloc(size);
++#else
+     void *ptr{nullptr};
+     if (posix_memalign(&ptr, alignment, size) != 0) {
+       return nullptr;
+     }
+     return ptr;
++#endif
+ #else
+     // Round size up to a multiple of the alignment, as required by
+     // std::aligned_alloc.

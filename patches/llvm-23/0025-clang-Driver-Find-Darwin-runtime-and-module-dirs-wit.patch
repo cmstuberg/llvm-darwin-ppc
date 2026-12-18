@@ -1,0 +1,36 @@
+From a92de249809e710a725dde95ce5988945a20e5f9 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:44:43 -0700
+Subject: [PATCH 25/30] [clang][Driver] Find Darwin runtime and module dirs
+ without the OS version
+
+The driver triple carries the running OS version (powerpc-apple-darwin9.8.0), while runtimes and Fortran intrinsic modules are installed for the configured target (powerpc-apple-darwin9). Try the major version, then no version.
+---
+ clang/lib/Driver/ToolChain.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/clang/lib/Driver/ToolChain.cpp b/clang/lib/Driver/ToolChain.cpp
+index eca1e7196243..2de2e1f85800 100644
+--- a/clang/lib/Driver/ToolChain.cpp
++++ b/clang/lib/Driver/ToolChain.cpp
+@@ -1129,6 +1129,20 @@ ToolChain::getTargetSubDirPath(StringRef BaseDir) const {
+   if (auto Path = getPathForTriple(T))
+     return *Path;
+ 
++  // Darwin: the triple carries the running OS version (darwin9.8.0), while
++  // runtimes and Fortran modules are installed for the configured target
++  // (darwin9). Try the major version, then no version.
++  if (T.isOSDarwin() && !T.getOSVersion().empty()) {
++    llvm::Triple Major(T);
++    Major.setOSName((llvm::Triple::getOSTypeName(T.getOS()) +
++                     llvm::Twine(T.getOSVersion().getMajor()))
++                        .str());
++    if (auto Path = getPathForTriple(Major))
++      return *Path;
++    if (auto Path = getPathForTriple(getTripleWithoutOSVersion()))
++      return *Path;
++  }
++
+   if (T.isOSAIX()) {
+     llvm::Triple AIXTriple;
+     if (T.getEnvironment() == Triple::UnknownEnvironment) {

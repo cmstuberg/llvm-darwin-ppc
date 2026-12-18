@@ -1,7 +1,7 @@
 From c6efea0e7aa918e137df713ecacc7c76cd178865 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:46 -0700
-Subject: [PATCH 05/22] [PowerPC][Darwin] Print condition register bits as
+Subject: [PATCH 05/30] [PowerPC][Darwin] Print condition register bits as
  numbers
 
 Apple's assembler cannot evaluate "4*cr2+eq" or "gt" as a bit operand
@@ -26,6 +26,3 @@ index 70d1987d05cc..e08eb604dd93 100644
      return nullptr;
    if (Reg < PPC::CR0EQ || Reg > PPC::CR7UN)
      return nullptr;
--- 
-2.50.1 (Apple Git-155)
-

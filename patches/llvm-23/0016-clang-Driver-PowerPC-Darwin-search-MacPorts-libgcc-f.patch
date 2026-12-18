@@ -1,7 +1,7 @@
 From d17162a8e1dc3518bd79705b431e8596a8f5fa70 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 11:18:28 -0700
-Subject: [PATCH 16/22] [clang][Driver] PowerPC Darwin: search MacPorts libgcc
+Subject: [PATCH 16/30] [clang][Driver] PowerPC Darwin: search MacPorts libgcc
  folder at link time
 
 Run natively, link with -L<prefix>/lib/libgcc after user -L paths, so -latomic (added by MacPorts legacysupport on PowerPC), libgomp and friends resolve as they do for GCC.
@@ -33,6 +33,3 @@ index 9f0a092d6871..6ee45106bb5a 100644
    AddLinkerInputs(getToolChain(), Inputs, Args, CmdArgs, JA);
    // Build the input file for -filelist (list of linker input files) in case we
    // need it later
--- 
-2.50.1 (Apple Git-155)
-

@@ -4,7 +4,7 @@ Modern LLVM and clang for **Mac OS X 10.5 Leopard on PowerPC** (G4 and G5).
 
 | LLVM | Upstream base | Patches | Fork branch | MacPorts names | State |
 |---|---|---|---|---|---|
-| 23 | `llvmorg-23.1.8` | `patches/llvm-23/` | [`darwin-ppc-23`](https://github.com/cmstuberg/llvm-project/tree/darwin-ppc-23) | `llvm-23`, `clang-23`, `clang-mp-23` | works |
+| 23 | `llvmorg-23.1.8` | `patches/llvm-23/` | [`darwin-ppc-23`](https://github.com/cmstuberg/llvm-project/tree/darwin-ppc-23) | `llvm-23`, `clang-23`, `clang-mp-23`, `mlir-23`, `flang-23` | works |
 | 22 | `llvmorg-22.1.8` | `patches/llvm-22/` | [`darwin-ppc-22`](https://github.com/cmstuberg/llvm-project/tree/darwin-ppc-22) | `llvm-22`, `clang-22`, `clang-mp-22` | works |
 
 LLVM 22 is there because more MacPorts ports accept `llvm-22` today. Each
@@ -115,7 +115,7 @@ each link step as a script. The build tree then goes to the PowerPC Mac, where
 `ppc-darwin/xlink.sh` replays the links with GCC 15 and ld64-97: link
 `libLLVM` first, then `libclang-cpp`, then the other libraries, then the tools.
 `configure-ppchost.sh NN` has the full CMake configuration (all targets,
-clang-tools-extra, lld, MLIR, tools, dylibs, `HOST_LINK_VERSION=97`,
+clang-tools-extra, lld, MLIR, flang, tools, dylibs, `HOST_LINK_VERSION=97`,
 `GLIBCXX_USE_CXX11_ABI=OFF`, prefix `/opt/local/libexec/llvm-NN`; it expects the
 checkouts and builds in `~/llvm-ppc`). Note that CMake link checks always pass
 while links are only recorded, which is why `xlink.sh` drops a few linker
@@ -129,18 +129,35 @@ Run natively, clang uses GCC 15's libstdc++ by default (CMake
 `CLANG_PPC_DARWIN_GCC_VERSION`, default `15`), so `clang++-mp-23 app.cpp -o app`
 works with no extra flags.
 
+## Fortran (flang)
+
+Upstream flang refuses to build on a 32-bit host. On 10.5 PowerPC it builds and
+runs with a few fixes in the 23 series: module file checksums stay 64-bit,
+descriptor dimensions are read at their real width (`CFI_index_t` is 32 bits),
+MLIR's i1 arrays allow a 4-byte `bool`, over-aligned allocations use `valloc`
+before 10.6 (no `posix_memalign`), and the backend can emit a 32-bit pointer in
+a 64-bit slot of static data, as flang's type-info tables need.
+
+The Fortran runtime, flang-rt, has Fortran sources, so `build-flangrt.sh NN`
+first builds flang in the cross tree on the build Mac (it targets
+`powerpc-apple-darwin9` by default), then builds flang-rt static with the cross
+clang and stages it for `finish.sh`. On the PowerPC Mac,
+`flang-mp-23 prog.f90 -o prog` compiles, links the runtime and runs.
+
 ## MacPorts
 
 The ports for users live in the [ppc-ports](https://github.com/cmstuberg/ppc-ports)
 overlay. `macports/` here has the templates they are generated from:
-`llvm.Portfile.in`, `clang.Portfile.in` and `mlir.Portfile.in` (with
-`files/common.tcl`, which splits the installed tree between `llvm-NN`, `clang-NN`
-and `mlir-NN` as MacPorts does: clang, clang-tools-extra and lld go with clang),
+`llvm.Portfile.in`, `clang.Portfile.in`, `mlir.Portfile.in` and
+`flang.Portfile.in` (with `files/common.tcl`, which splits the installed tree
+between `llvm-NN`, `clang-NN`, `mlir-NN` and `flang-NN` as MacPorts does: clang,
+clang-tools-extra and lld go with clang; flang-rt and the Fortran modules with flang),
 `libclc.Portfile.in` (built on the Mac with clang), and
 `devel/include-what-you-use`, MacPorts' Portfile adjusted for 10.5.
 `package.sh` cuts an assembled tree into the per-port release archives with the
 same classifier. Releases: `llvm-NN.x.y-ppcB` (LLVM, clang, tools) and
-`mlir-NN.x.y-ppcB` (MLIR) for 22.1.8 and 23.1.8.
+`mlir-NN.x.y-ppcB` (MLIR) for 22.1.8 and 23.1.8; `flang-23.1.8-ppcB` (flang,
+flang-rt, modules) for 23.1.8.
 
 ## Checking the ABI
 

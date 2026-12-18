@@ -1,0 +1,57 @@
+From 03e2e761d4c9068f155455609df9bbb4b224f9b7 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:31:26 -0700
+Subject: [PATCH 30/30] [flang][CodeGen] Use valloc for over-aligned heap
+ allocations before Mac OS X 10.6
+
+posix_memalign first appeared in Mac OS X 10.6. For older targets, allocations aligned to at most a page call valloc, whose memory free() releases.
+---
+ flang/lib/Optimizer/CodeGen/CodeGen.cpp | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/flang/lib/Optimizer/CodeGen/CodeGen.cpp b/flang/lib/Optimizer/CodeGen/CodeGen.cpp
+index 8679307d40d9..cba2532bd72c 100644
+--- a/flang/lib/Optimizer/CodeGen/CodeGen.cpp
++++ b/flang/lib/Optimizer/CodeGen/CodeGen.cpp
+@@ -1297,8 +1297,7 @@ template <typename ModuleOp>
+ static mlir::SymbolRefAttr
+ getMallocInModule(ModuleOp mod, fir::AllocMemOp op,
+                   mlir::ConversionPatternRewriter &rewriter,
+-                  mlir::Type indexType) {
+-  static constexpr char mallocName[] = "malloc";
++                  mlir::Type indexType, const char *mallocName = "malloc") {
+   if (auto mallocFunc =
+           mod.template lookupSymbol<mlir::LLVM::LLVMFuncOp>(mallocName))
+     return mlir::SymbolRefAttr::get(mallocFunc);
+@@ -1325,6 +1324,15 @@ static mlir::SymbolRefAttr getMalloc(fir::AllocMemOp op,
+   return getMallocInModule(mod, op, rewriter, indexType);
+ }
+ 
++/// Return the LLVMFuncOp for valloc, which returns page-aligned memory that
++/// free() releases (Mac OS X before 10.6, which has no posix_memalign).
++static mlir::SymbolRefAttr getValloc(fir::AllocMemOp op,
++                                     mlir::ConversionPatternRewriter &rewriter,
++                                     mlir::Type indexType) {
++  auto mod = op->getParentOfType<mlir::ModuleOp>();
++  return getMallocInModule(mod, op, rewriter, indexType, "valloc");
++}
++
+ template <typename ModuleOp>
+ static mlir::SymbolRefAttr
+ getAlignedAllocInModule(ModuleOp mod, fir::AllocMemOp op,
+@@ -1449,6 +1457,15 @@ struct AllocMemOpConversion : public fir::FIROpConversion<fir::AllocMemOp> {
+         mlir::Value alignVal = fir::genConstantIndex(
+             loc, mallocTy, rewriter, static_cast<std::int64_t>(*alignment));
+ 
++        if (triple.isMacOSX() && triple.isMacOSXVersionLT(10, 6) &&
++            *alignment <= 4096) {
++          // Mac OS X 10.5 has neither aligned_alloc nor posix_memalign.
++          heap->setAttr("callee", getValloc(heap, rewriter, mallocTy));
++          rewriter.replaceOpWithNewOp<mlir::LLVM::CallOp>(
++              heap, ::getLlvmPtrType(heap.getContext()), size,
++              addLLVMOpBundleAttrs(rewriter, heap->getAttrs(), 1));
++          return mlir::success();
++        }
+         if (triple.isOSDarwin()) {
+           // aligned_alloc requires macOS 10.15+, so use posix_memalign instead
+           mlir::Type ptrTy = ::getLlvmPtrType(heap.getContext());

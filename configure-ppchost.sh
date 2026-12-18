@@ -16,11 +16,11 @@ cmake -G Ninja -S "$SRC/llvm" -B "$OUT" \
   -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=powerpc \
   -DCMAKE_OSX_SYSROOT=$H/sdk/MacOSX10.5.sdk -DCMAKE_OSX_DEPLOYMENT_TARGET=10.5 \
   -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib \
-  -DCLANGD_BUILD_XPC=OFF -DHAVE_LINKER_FLAG_LONG_PLT=OFF \
+  -DCLANGD_BUILD_XPC=OFF -DHAVE_LINKER_FLAG_LONG_PLT=OFF -DFLANG_ENABLE_FLANG_RT=OFF \
   -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON \
   -DCMAKE_INSTALL_PREFIX=/opt/local/libexec/llvm-$V -DLIBCLANG_LIBRARY_VERSION=$V \
   -DLLVM_HOST_TRIPLE=powerpc-apple-darwin9 -DLLVM_DEFAULT_TARGET_TRIPLE=powerpc-apple-darwin9 \
-  -DLLVM_TARGETS_TO_BUILD=all -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra;lld;mlir" \
+  -DLLVM_TARGETS_TO_BUILD=all -DLLVM_ENABLE_PROJECTS="clang;clang-tools-extra;lld;mlir;flang" \
   -DLLVM_TABLEGEN=$NAT/bin/llvm-tblgen -DCLANG_TABLEGEN=$NAT/bin/clang-tblgen \
   -DLLVM_NATIVE_TOOL_DIR=$NAT/bin \
   -DCLANG_TIDY_CONFUSABLE_CHARS_GEN=$NAT/bin/clang-tidy-confusable-chars-gen \

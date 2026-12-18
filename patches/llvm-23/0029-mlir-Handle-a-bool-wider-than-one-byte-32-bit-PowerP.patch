@@ -1,0 +1,62 @@
+From 82c51c4d443abeba153de0aa13f3a1c466024182 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:01:26 -0700
+Subject: [PATCH 29/30] [mlir] Handle a bool wider than one byte (32-bit
+ PowerPC Darwin)
+
+sizeof(bool) is 4 on PowerPC Darwin. DenseBoolArrayAttr exposes its storage as ArrayRef<bool>, so i1 dense arrays are stored with sizeof(bool) per element: the verifier and the text parser now agree with that. DenseElementsAttr::get(ArrayRef<bool>) copied the first N bytes of the bool array; convert each element instead.
+---
+ mlir/lib/AsmParser/AttributeParser.cpp |  7 ++++++-
+ mlir/lib/IR/BuiltinAttributes.cpp      | 13 +++++++++----
+ 2 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/mlir/lib/AsmParser/AttributeParser.cpp b/mlir/lib/AsmParser/AttributeParser.cpp
+index ca8e4ae2cecb..56e23db35945 100644
+--- a/mlir/lib/AsmParser/AttributeParser.cpp
++++ b/mlir/lib/AsmParser/AttributeParser.cpp
+@@ -859,7 +859,12 @@ private:
+ } // namespace
+ 
+ void DenseArrayElementParser::append(const APInt &data) {
+-  if (data.getBitWidth()) {
++  if (type.isInteger(1)) {
++    // Stored as C++ bool, to match DenseBoolArrayAttr.
++    bool value = !data.isZero();
++    const char *bytes = reinterpret_cast<const char *>(&value);
++    rawData.insert(rawData.end(), bytes, bytes + sizeof(bool));
++  } else if (data.getBitWidth()) {
+     assert(data.getBitWidth() % 8 == 0);
+     unsigned byteSize = data.getBitWidth() / 8;
+     size_t offset = rawData.size();
+diff --git a/mlir/lib/IR/BuiltinAttributes.cpp b/mlir/lib/IR/BuiltinAttributes.cpp
+index 9fda2ef8e505..11870f5d701f 100644
+--- a/mlir/lib/IR/BuiltinAttributes.cpp
++++ b/mlir/lib/IR/BuiltinAttributes.cpp
+@@ -675,8 +675,13 @@ DenseArrayAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+   if (!elementType.isIntOrIndexOrFloat())
+     return emitError() << "expected integer or floating point element type";
+   int64_t dataSize = rawData.size();
++  // i1 arrays are stored as C++ bool (DenseBoolArrayAttr hands out an
++  // ArrayRef<bool> view), which is wider than a byte on some hosts, such as
++  // 32-bit PowerPC Darwin.
+   int64_t elementSize =
+-      llvm::divideCeil(elementType.getIntOrFloatBitWidth(), CHAR_BIT);
++      elementType.isInteger(1)
++          ? int64_t(sizeof(bool))
++          : llvm::divideCeil(elementType.getIntOrFloatBitWidth(), CHAR_BIT);
+   if (size * elementSize != dataSize) {
+     return emitError() << "expected data size (" << size << " elements, "
+                        << elementSize
+@@ -901,9 +906,9 @@ DenseElementsAttr DenseElementsAttr::get(ShapedType type,
+                                          ArrayRef<bool> values) {
+   assert(hasSameNumElementsOrSplat(type, values));
+   assert(type.getElementType().isInteger(1));
+-  return DenseTypedElementsAttr::getRaw(
+-      type, ArrayRef<char>(reinterpret_cast<const char *>(values.data()),
+-                           values.size()));
++  // One byte per element; bool may be wider than a byte on the host.
++  SmallVector<char> bytes(values.begin(), values.end());
++  return DenseTypedElementsAttr::getRaw(type, bytes);
+ }
+ 
+ DenseElementsAttr DenseElementsAttr::get(ShapedType type,
