@@ -1,7 +1,7 @@
 From 21a191a6246c19720a8d43202f2056f4d6a163d6 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 11:44:44 -0700
-Subject: [PATCH 28/30] [AsmPrinter] Emit ptrtoint to a wider integer as
+Subject: [PATCH 28/31] [AsmPrinter] Emit ptrtoint to a wider integer as
  pointer plus zero padding
 
 A static initializer like ptrtoint (ptr @g to i64) on a 32-bit target failed with "unsupported expression in static initializer". ptrtoint zero-extends, so emit the pointer-sized relocation and zero bytes in the target byte order. Flang type-info tables hit this (c_ptr addresses are int64).

@@ -1,7 +1,7 @@
 From 9e2d6f71b485c0144b8a4d4be5ca918fb1284332 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:49 -0700
-Subject: [PATCH 08/25] [Darwin][PowerPC] clang runs on Mac OS X 10.5 PowerPC
+Subject: [PATCH 08/32] [Darwin][PowerPC] clang runs on Mac OS X 10.5 PowerPC
  (cross-built host)
 
 clang 23 built for a powerpc-apple-darwin9 host (compiled on the mini with
@@ -202,6 +202,3 @@ index 000000000000..54a6d7d82127
 +    .xcc-links/$1.sh > .xcc-links/$1.filtered.sh
 +mkdir -p bin
 +time sh .xcc-links/$1.filtered.sh
--- 
-2.50.1 (Apple Git-155)
-

@@ -1,7 +1,7 @@
 From 03e2e761d4c9068f155455609df9bbb4b224f9b7 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 12:31:26 -0700
-Subject: [PATCH 30/30] [flang][CodeGen] Use valloc for over-aligned heap
+Subject: [PATCH 30/31] [flang][CodeGen] Use valloc for over-aligned heap
  allocations before Mac OS X 10.6
 
 posix_memalign first appeared in Mac OS X 10.6. For older targets, allocations aligned to at most a page call valloc, whose memory free() releases.

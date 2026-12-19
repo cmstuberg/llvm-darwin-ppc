@@ -1,0 +1,28 @@
+From 969c5a3079773648ac37086332006919273e7eed Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:10:52 -0700
+Subject: [PATCH 27/32] [flang-rt] Build for Mac OS X 10.5 (PowerPC)
+
+Honour CMAKE_OSX_DEPLOYMENT_TARGET instead of forcing -mmacosx-version-min=10.7.
+---
+ flang-rt/cmake/modules/AddFlangRT.cmake | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/flang-rt/cmake/modules/AddFlangRT.cmake b/flang-rt/cmake/modules/AddFlangRT.cmake
+index 923507764d69..e54bd7cb3e01 100644
+--- a/flang-rt/cmake/modules/AddFlangRT.cmake
++++ b/flang-rt/cmake/modules/AddFlangRT.cmake
+@@ -207,7 +207,12 @@ function (add_flangrt_library name)
+  set(TARGET_FLAGS)
+   if(APPLE)
+     set(DARWIN_EMBEDDED_PLATFORMS)
+-    set(DARWIN_osx_BUILTIN_MIN_VER 10.7)
++    # Honour an explicit deployment target (e.g. 10.5 for PowerPC Macs).
++    if(CMAKE_OSX_DEPLOYMENT_TARGET)
++      set(DARWIN_osx_BUILTIN_MIN_VER ${CMAKE_OSX_DEPLOYMENT_TARGET})
++    else()
++      set(DARWIN_osx_BUILTIN_MIN_VER 10.7)
++    endif()
+     set(DARWIN_osx_BUILTIN_MIN_VER_FLAG
+         -mmacosx-version-min=${DARWIN_osx_BUILTIN_MIN_VER})
+   endif()

@@ -1,7 +1,7 @@
 From e221715277774e9917c8d58acd20380070e87a98 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:45 -0700
-Subject: [PATCH 03/25] [clang] Bring back 32-bit Darwin PowerPC (target info,
+Subject: [PATCH 03/32] [clang] Bring back 32-bit Darwin PowerPC (target info,
  ABI, driver)
 
 - DarwinPPC32TargetInfo (removed in 2025 as dead code): 4-byte bool,
@@ -169,6 +169,3 @@ index fb7573936032..6dd23e955018 100644
      T.setArchName(Str);
  
    if (ArchKind == llvm::ARM::ArchKind::ARMV6M ||
--- 
-2.50.1 (Apple Git-155)
-

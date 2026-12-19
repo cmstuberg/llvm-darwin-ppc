@@ -1,7 +1,7 @@
 From 6aff42e2a3688266d23022b166a28717011e5a9a Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:53:14 -0700
-Subject: [PATCH 24/25] [clang][CMake] HOST_LINK_VERSION as a cache variable
+Subject: [PATCH 24/32] [clang][CMake] HOST_LINK_VERSION as a cache variable
  (backport from LLVM 23)
 
 LLVM 22 always measured the build machine's linker; a host compiler cross-built for Mac OS X 10.5 must say ld64 97, or the driver passes options ld64-97 lacks (-lto_library).
@@ -32,6 +32,3 @@ index 2ee4f699fbc9..4b9ea0f84b2d 100644
    message(STATUS "Host linker version: ${HOST_LINK_VERSION}")
  endif()
  
--- 
-2.50.1 (Apple Git-155)
-

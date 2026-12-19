@@ -1,7 +1,7 @@
 From df86b088142d4a6762ccc251e6ebfa8a52dd767a Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 10:29:47 -0700
-Subject: [PATCH 15/25] [clang][Driver] Darwin PowerPC: LLVM 22 has no local
+Subject: [PATCH 15/32] [clang][Driver] Darwin PowerPC: LLVM 22 has no local
  Triple in the linker args
 
 ---
@@ -21,6 +21,3 @@ index 65938999fcc3..1c350f771c1e 100644
      CmdArgs.push_back("-mllvm");
      CmdArgs.push_back("-enable-linkonceodr-outlining");
    }
--- 
-2.50.1 (Apple Git-155)
-

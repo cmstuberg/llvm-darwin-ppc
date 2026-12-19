@@ -1,7 +1,7 @@
 From d7f182f5992fd4ddb5bf01c21cc216d578a4b99b Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 12:31:19 -0700
-Subject: [PATCH 21/25] [clang][PowerPC] Darwin: power first-member rule sees
+Subject: [PATCH 21/32] [clang][PowerPC] Darwin: power first-member rule sees
  through _Atomic
 
 GCC raises struct { _Atomic uint64_t x; char c; } (and _Atomic double, _Atomic of a raised struct) to 8 like the plain type; clang now matches (16 bytes, not 12).
@@ -24,6 +24,3 @@ index e3fce19cdf7d..484d8e4c38e5 100644
      if (const ComplexType *CTy = BaseTy->getAs<ComplexType>()) {
        performBuiltinTypeAlignmentUpgrade(
            CTy->getElementType()->castAs<BuiltinType>());
--- 
-2.50.1 (Apple Git-155)
-

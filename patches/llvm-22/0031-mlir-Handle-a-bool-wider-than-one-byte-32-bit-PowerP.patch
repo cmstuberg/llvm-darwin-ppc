@@ -1,0 +1,49 @@
+From 745a190f90ceac1cf1804d35fd75c2ddff103e29 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:01:26 -0700
+Subject: [PATCH 31/32] [mlir] Handle a bool wider than one byte (32-bit
+ PowerPC Darwin)
+
+sizeof(bool) is 4 on PowerPC Darwin. DenseBoolArrayAttr exposes its storage as ArrayRef<bool>, so i1 dense arrays are stored with sizeof(bool) per element: the verifier and the text parser now agree with that.
+---
+ mlir/lib/AsmParser/AttributeParser.cpp | 7 ++++++-
+ mlir/lib/IR/BuiltinAttributes.cpp      | 7 ++++++-
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/mlir/lib/AsmParser/AttributeParser.cpp b/mlir/lib/AsmParser/AttributeParser.cpp
+index 374471fd3ed4..49e34ac2ec67 100644
+--- a/mlir/lib/AsmParser/AttributeParser.cpp
++++ b/mlir/lib/AsmParser/AttributeParser.cpp
+@@ -859,7 +859,12 @@ private:
+ } // namespace
+ 
+ void DenseArrayElementParser::append(const APInt &data) {
+-  if (data.getBitWidth()) {
++  if (type.isInteger(1)) {
++    // Stored as C++ bool, to match DenseBoolArrayAttr.
++    bool value = !data.isZero();
++    const char *bytes = reinterpret_cast<const char *>(&value);
++    rawData.insert(rawData.end(), bytes, bytes + sizeof(bool));
++  } else if (data.getBitWidth()) {
+     assert(data.getBitWidth() % 8 == 0);
+     unsigned byteSize = data.getBitWidth() / 8;
+     size_t offset = rawData.size();
+diff --git a/mlir/lib/IR/BuiltinAttributes.cpp b/mlir/lib/IR/BuiltinAttributes.cpp
+index 6f880f810d65..a8c6ff8bb218 100644
+--- a/mlir/lib/IR/BuiltinAttributes.cpp
++++ b/mlir/lib/IR/BuiltinAttributes.cpp
+@@ -715,8 +715,13 @@ DenseArrayAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+   if (!elementType.isIntOrIndexOrFloat())
+     return emitError() << "expected integer or floating point element type";
+   int64_t dataSize = rawData.size();
++  // i1 arrays are stored as C++ bool (DenseBoolArrayAttr hands out an
++  // ArrayRef<bool> view), which is wider than a byte on some hosts, such as
++  // 32-bit PowerPC Darwin.
+   int64_t elementSize =
+-      llvm::divideCeil(elementType.getIntOrFloatBitWidth(), CHAR_BIT);
++      elementType.isInteger(1)
++          ? int64_t(sizeof(bool))
++          : llvm::divideCeil(elementType.getIntOrFloatBitWidth(), CHAR_BIT);
+   if (size * elementSize != dataSize) {
+     return emitError() << "expected data size (" << size << " elements, "
+                        << elementSize

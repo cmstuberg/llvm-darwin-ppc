@@ -1,7 +1,7 @@
 From 5a318aff1fe3ec0ea7af493d7995258cdff6016f Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 11:10:52 -0700
-Subject: [PATCH 24/30] [flang-rt] Build for Mac OS X 10.5 (PowerPC)
+Subject: [PATCH 24/31] [flang-rt] Build for Mac OS X 10.5 (PowerPC)
 
 Honour CMAKE_OSX_DEPLOYMENT_TARGET instead of forcing -mmacosx-version-min=10.7. On 10.5, which has no posix_memalign, over-aligned allocations use valloc (page aligned, released by free); declare it, since strict POSIX modes hide it in the 10.5 SDK.
 ---

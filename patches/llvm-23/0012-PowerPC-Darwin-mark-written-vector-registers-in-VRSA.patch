@@ -1,7 +1,7 @@
 From 579d1b228ddff302fcd1165f3a2189fef4db6f9b Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:52 -0700
-Subject: [PATCH 12/30] [PowerPC] Darwin: mark written vector registers in
+Subject: [PATCH 12/31] [PowerPC] Darwin: mark written vector registers in
  VRSAVE
 
 The Mac OS X kernel saves and restores only the vector registers whose

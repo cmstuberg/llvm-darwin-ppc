@@ -1,7 +1,7 @@
 From 8eaaaeaf4cab5c6bae4785bbaf1835f1977e0cdb Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 10:38:06 -0700
-Subject: [PATCH 23/30] [flang] Build on a 32-bit host (Mac OS X 10.5 PowerPC)
+Subject: [PATCH 23/31] [flang] Build on a 32-bit host (Mac OS X 10.5 PowerPC)
 
 Upstream refuses 32-bit hosts outright; on powerpc-apple-darwin9 only one expression needs a cast (constant.cpp: a 64-bit subscript stored into a 32-bit size_t), and the rest of flang builds. The check becomes a warning. Also do not add compiler-rt to LLVM_ENABLE_RUNTIMES implicitly when cross-compiling: the runtimes are built by the just-built compiler, which cannot run on the build machine.
 ---

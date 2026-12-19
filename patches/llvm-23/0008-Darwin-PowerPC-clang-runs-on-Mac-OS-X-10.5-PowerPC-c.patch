@@ -1,7 +1,7 @@
 From 853ef738b66f721930d8dd2d4277b99eedc0fd6c Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:49 -0700
-Subject: [PATCH 08/30] [Darwin][PowerPC] clang runs on Mac OS X 10.5 PowerPC
+Subject: [PATCH 08/31] [Darwin][PowerPC] clang runs on Mac OS X 10.5 PowerPC
  (cross-built host)
 
 clang 23 built for a powerpc-apple-darwin9 host (compiled on the mini with

@@ -1,7 +1,7 @@
 From bf6b8f2610dba7cc01838812d2bbf6b2b88266a0 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 14:07:06 -0700
-Subject: [PATCH 25/25] [clang][Driver] PowerPC Darwin: link libgcc_s like GCC
+Subject: [PATCH 25/32] [clang][Driver] PowerPC Darwin: link libgcc_s like GCC
  (by path)
 
 With MacPorts' libgcc folder on the search path, -lgcc_s.1 found its shim there and C++ exceptions aborted in the unwinder. Run natively, link <prefix>/lib/libgcc/libgcc_s.1.1.dylib and /usr/lib/libgcc_s.1.dylib, as GCC 15 does.
@@ -38,6 +38,3 @@ index 4240d96b50b6..d8dd6c5bedc6 100644
    AddLinkRuntimeLib(Args, CmdArgs, "builtins");
  }
  
--- 
-2.50.1 (Apple Git-155)
-

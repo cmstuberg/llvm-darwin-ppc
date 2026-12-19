@@ -1,7 +1,7 @@
 From 347343e362f9584d9f4a19ec958e406ce5bc59f9 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 10:33:38 -0700
-Subject: [PATCH 16/25] [MC] MCFragment align tail: uint8_t EmitNops for 4-byte
+Subject: [PATCH 16/32] [MC] MCFragment align tail: uint8_t EmitNops for 4-byte
  bool (Darwin PowerPC)
 
 ---
@@ -24,6 +24,3 @@ index e268a731ee40..ee42411eb5fb 100644
        // The maximum number of bytes to emit; if the alignment
        // cannot be satisfied in this width then this fragment is ignored.
        unsigned MaxBytesToEmit;
--- 
-2.50.1 (Apple Git-155)
-

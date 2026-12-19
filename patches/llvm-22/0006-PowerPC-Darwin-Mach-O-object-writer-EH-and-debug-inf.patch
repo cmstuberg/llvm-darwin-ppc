@@ -1,7 +1,7 @@
 From d924814096efc8b3b7235b42afcceadb19e9367d Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:47 -0700
-Subject: [PATCH 06/25] [PowerPC][Darwin] Mach-O object writer, EH and debug
+Subject: [PATCH 06/32] [PowerPC][Darwin] Mach-O object writer, EH and debug
  info, emulated TLS
 
 - PPCMachObjectWriter, rewritten for the current MC interfaces from the
@@ -676,6 +676,3 @@ index 000000000000..818f89fa24a5
 +case " $* " in *" -arch "*) ARCH= ;; *) ARCH="-arch ppc7400" ;; esac
 +exec "$H/build/bin/clang++" $ARCH -mmacosx-version-min=10.5 -isysroot "$H/sdk/MacOSX10.5.sdk" \
 +  -stdlib=libstdc++ -nostdinc++ -isystem "$C" -isystem "$C/powerpc-apple-darwin9" -isystem "$C/backward" "$@"
--- 
-2.50.1 (Apple Git-155)
-

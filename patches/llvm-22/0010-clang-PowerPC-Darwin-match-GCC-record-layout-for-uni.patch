@@ -1,7 +1,7 @@
 From e82282c23b32b06d1df6c7a243c669d8d445f873 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:50 -0700
-Subject: [PATCH 10/25] [clang][PowerPC] Darwin: match GCC record layout for
+Subject: [PATCH 10/32] [clang][PowerPC] Darwin: match GCC record layout for
  unions, aligned types, bitfields
 
 Three differences from GCC 15 / Apple gcc-4.0 on powerpc-apple-darwin9
@@ -160,6 +160,3 @@ index ced55adf19ca..e3fce19cdf7d 100644
    // In C++, records cannot be of size 0.
    if (Context.getLangOpts().CPlusPlus && getSizeInBits() == 0) {
      if (const CXXRecordDecl *RD = dyn_cast<CXXRecordDecl>(D)) {
--- 
-2.50.1 (Apple Git-155)
-

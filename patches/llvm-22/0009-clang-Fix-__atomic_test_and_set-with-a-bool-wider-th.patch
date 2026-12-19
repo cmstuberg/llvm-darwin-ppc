@@ -1,7 +1,7 @@
 From b2275e901801343b1eaf598f8835e51afc251c01 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:50 -0700
-Subject: [PATCH 09/25] [clang] Fix __atomic_test_and_set with a bool wider
+Subject: [PATCH 09/32] [clang] Fix __atomic_test_and_set with a bool wider
  than a byte; no CF on PPC
 
 - CGAtomic: __atomic_test_and_set works on a byte (void * operand), so the
@@ -106,6 +106,3 @@ index 54a6d7d82127..10bec8e09895 100644
  sed -e "s/ '-W[^']*'//g" -e "s/ '-f[^']*'//g" -e "s/ '-pedantic'//g" -e "s/ '-lrt'//g" \
      -e "s/ '-DNDEBUG'//g" -e "s|libatomic.a\$|libatomic.a $EXTRA|" \
      .xcc-links/$1.sh > .xcc-links/$1.filtered.sh
--- 
-2.50.1 (Apple Git-155)
-

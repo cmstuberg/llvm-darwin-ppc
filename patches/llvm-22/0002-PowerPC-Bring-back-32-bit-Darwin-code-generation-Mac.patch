@@ -1,7 +1,7 @@
 From 819e69069abaee274692e42608bebdc890738c17 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:44 -0700
-Subject: [PATCH 02/25] [PowerPC] Bring back 32-bit Darwin code generation
+Subject: [PATCH 02/32] [PowerPC] Bring back 32-bit Darwin code generation
  (Mach-O, cctools asm)
 
 Re-applies what LLVM removed in 2018-2021, adapted to LLVM 23:
@@ -1421,6 +1421,3 @@ index a4f9dd42c0fe..289f1fd97584 100644
    if (isAArch64() || isX86() || isPPC() || isMIPS() || isSPARC() || isBPF() ||
        isRISCV() || isLoongArch())
      return ExceptionHandling::DwarfCFI;
--- 
-2.50.1 (Apple Git-155)
-

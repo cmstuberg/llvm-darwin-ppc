@@ -1,0 +1,27 @@
+From d6529195b274ec219f06e102084a37708272960d Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:09:05 -0700
+Subject: [PATCH 32/32] [CMake] Export GLIBCXX_USE_CXX11_ABI in LLVMConfig
+
+HandleLLVMOptions picks the compiler default for out-of-tree projects. When LLVM is built with the old libstdc++ string ABI (GLIBCXX_USE_CXX11_ABI=OFF, as on Mac OS X 10.5 PowerPC with GCC 15), projects built against it then fail to link with libLLVM. Carry LLVM's setting in LLVMConfig.
+---
+ llvm/cmake/modules/LLVMConfig.cmake.in | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/llvm/cmake/modules/LLVMConfig.cmake.in b/llvm/cmake/modules/LLVMConfig.cmake.in
+index 70c807abea98..8d64a47b5e22 100644
+--- a/llvm/cmake/modules/LLVMConfig.cmake.in
++++ b/llvm/cmake/modules/LLVMConfig.cmake.in
+@@ -57,6 +57,12 @@ endif()
+ 
+ set(LLVM_ENABLE_RTTI @LLVM_ENABLE_RTTI@)
+ 
++# libstdc++'s string ABI LLVM was built with. Projects built against LLVM must
++# match it, so HandleLLVMOptions must not pick the compiler's default.
++if(NOT "@GLIBCXX_USE_CXX11_ABI@" STREQUAL "")
++  set(GLIBCXX_USE_CXX11_ABI @GLIBCXX_USE_CXX11_ABI@ CACHE BOOL "Use new libstdc++ CXX11 ABI (must match LLVM's)")
++endif()
++
+ set(LLVM_ENABLE_LIBEDIT @HAVE_LIBEDIT@)
+ if(LLVM_ENABLE_LIBEDIT)
+   find_package(LibEdit)

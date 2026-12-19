@@ -1,7 +1,7 @@
 From 7b871a3280433337965c70deb2613ce5dcb909d0 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:07:10 -0700
-Subject: [PATCH 14/25] ppc-darwin: describe the build machines generically
+Subject: [PATCH 14/32] ppc-darwin: describe the build machines generically
 
 ---
  ppc-darwin/xcc      | 17 +++++++++--------
@@ -71,6 +71,3 @@ index 10bec8e09895..3880e61e85da 100644
  XCC_ROOT=$PWD; export XCC_ROOT
  EXTRA="$XCC_ROOT/os_version_check.o"
  sed -e "s/ '-W[^']*'//g" -e "s/ '-f[^']*'//g" -e "s/ '-pedantic'//g" -e "s/ '-lrt'//g" \
--- 
-2.50.1 (Apple Git-155)
-

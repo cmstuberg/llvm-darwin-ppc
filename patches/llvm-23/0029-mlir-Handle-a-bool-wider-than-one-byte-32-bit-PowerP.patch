@@ -1,7 +1,7 @@
 From 82c51c4d443abeba153de0aa13f3a1c466024182 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 12:01:26 -0700
-Subject: [PATCH 29/30] [mlir] Handle a bool wider than one byte (32-bit
+Subject: [PATCH 29/31] [mlir] Handle a bool wider than one byte (32-bit
  PowerPC Darwin)
 
 sizeof(bool) is 4 on PowerPC Darwin. DenseBoolArrayAttr exposes its storage as ArrayRef<bool>, so i1 dense arrays are stored with sizeof(bool) per element: the verifier and the text parser now agree with that. DenseElementsAttr::get(ArrayRef<bool>) copied the first N bytes of the bool array; convert each element instead.
