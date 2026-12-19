@@ -1,7 +1,7 @@
 From 226a7f19ef15db26ac6b45377c1a775f088cb4d4 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 11:44:44 -0700
-Subject: [PATCH 29/32] [flang][CodeGen] Read descriptor dimensions at their
+Subject: [PATCH 29/33] [flang][CodeGen] Read descriptor dimensions at their
  real width
 
 Dimension fields are CFI_index_t, 32 bits on a 32-bit host, but getDimFieldFromBox and loadDimFieldFromBox loaded or extracted them as the requested (64-bit index) type: an 8-byte load from a 4-byte field, or mismatched icmp operands. Load the field type and integerCast, as getValueFromBox does.

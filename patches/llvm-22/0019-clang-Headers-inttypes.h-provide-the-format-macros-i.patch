@@ -1,7 +1,7 @@
 From 31890b1f7f5fb50eb547779eda2515473ccfea0d Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 12:23:43 -0700
-Subject: [PATCH 19/32] [clang][Headers] inttypes.h: provide the format macros
+Subject: [PATCH 19/33] [clang][Headers] inttypes.h: provide the format macros
  in C++
 
 C++11 [cinttypes.syn] provides PRIu64 and friends unconditionally, but a C99-era libc (Mac OS X 10.5's) only defines them in C++ when __STDC_FORMAT_MACROS is set. Define it around the system header, as stdint.h already does for the limit and constant macros.

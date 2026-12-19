@@ -1,7 +1,7 @@
 From 7e9ce58be57cf73ae402038719c9ad8b02f24cd2 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 12:31:18 -0700
-Subject: [PATCH 19/31] [clang][PowerPC] Darwin: power first-member rule sees
+Subject: [PATCH 19/32] [clang][PowerPC] Darwin: power first-member rule sees
  through _Atomic
 
 GCC raises struct { _Atomic uint64_t x; char c; } (and _Atomic double, _Atomic of a raised struct) to 8 like the plain type; clang now matches (16 bytes, not 12).

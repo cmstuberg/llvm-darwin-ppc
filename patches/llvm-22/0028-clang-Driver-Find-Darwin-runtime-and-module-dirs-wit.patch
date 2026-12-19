@@ -1,7 +1,7 @@
 From 54b4eb6f563b620f7bdb219534de50abc83563b6 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 11:44:43 -0700
-Subject: [PATCH 28/32] [clang][Driver] Find Darwin runtime and module dirs
+Subject: [PATCH 28/33] [clang][Driver] Find Darwin runtime and module dirs
  without the OS version
 
 The driver triple carries the running OS version (powerpc-apple-darwin9.8.0), while runtimes and Fortran intrinsic modules are installed for the configured target (powerpc-apple-darwin9). Try the major version, then no version.

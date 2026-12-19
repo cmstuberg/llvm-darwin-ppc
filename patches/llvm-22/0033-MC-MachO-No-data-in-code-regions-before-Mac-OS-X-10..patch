@@ -1,0 +1,28 @@
+From ab48879463119cf9af8ae736dfa88ed754eb4cb0 Mon Sep 17 00:00:00 2001
+From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 01:01:02 -0700
+Subject: [PATCH 33/33] [MC][MachO] No data-in-code regions before Mac OS X
+ 10.7
+
+LC_DATA_IN_CODE first appeared in Mac OS X 10.7; ld64 and cctools on 10.5 reject an object that has it ("unknown load command"), so ranlib could not index an archive holding one. The regions are a hint for tools only: skip them when the deployment target is older.
+---
+ llvm/lib/MC/MCMachOStreamer.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/llvm/lib/MC/MCMachOStreamer.cpp b/llvm/lib/MC/MCMachOStreamer.cpp
+index dbb5dd79d1eb..a923e105c049 100644
+--- a/llvm/lib/MC/MCMachOStreamer.cpp
++++ b/llvm/lib/MC/MCMachOStreamer.cpp
+@@ -215,6 +215,12 @@ void MCMachOStreamer::emitLinkerOptions(ArrayRef<std::string> Options) {
+ }
+ 
+ void MCMachOStreamer::emitDataRegion(MCDataRegionType Kind) {
++  // Data-in-code regions become LC_DATA_IN_CODE (Mac OS X 10.7): the linker and
++  // cctools of older releases reject it as an unknown load command. The regions
++  // are only a hint for tools, so leave them out for older deployment targets.
++  const Triple &TT = getContext().getTargetTriple();
++  if (TT.isMacOSX() && TT.isMacOSXVersionLT(10, 7))
++    return;
+   switch (Kind) {
+   case MCDR_DataRegion:
+     emitDataRegion(MachO::DataRegionType::DICE_KIND_DATA);

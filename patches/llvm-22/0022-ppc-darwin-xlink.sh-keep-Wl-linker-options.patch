@@ -1,7 +1,7 @@
 From 9fb21c33a4947bd1dd8ec1c49f04f66aad97c9fe Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:35:57 -0700
-Subject: [PATCH 22/32] ppc-darwin/xlink.sh: keep -Wl, linker options
+Subject: [PATCH 22/33] ppc-darwin/xlink.sh: keep -Wl, linker options
 
 Dropping every -W option also dropped -Wl,-all_load (libLLVM.dylib came out empty) and -Wl,-rpath. Only warning flags go now.
 ---

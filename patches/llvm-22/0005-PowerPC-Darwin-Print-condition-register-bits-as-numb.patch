@@ -1,7 +1,7 @@
 From b13d402cbf6481223a952d006adb9f30d055bf6a Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:46 -0700
-Subject: [PATCH 05/32] [PowerPC][Darwin] Print condition register bits as
+Subject: [PATCH 05/33] [PowerPC][Darwin] Print condition register bits as
  numbers
 
 Apple's assembler cannot evaluate "4*cr2+eq" or "gt" as a bit operand

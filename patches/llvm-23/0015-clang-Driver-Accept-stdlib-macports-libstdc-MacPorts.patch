@@ -1,7 +1,7 @@
 From 5fb9773f0beef3e11342a1e9a0250672e1812695 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 11:10:00 -0700
-Subject: [PATCH 15/31] [clang][Driver] Accept -stdlib=macports-libstdc++
+Subject: [PATCH 15/32] [clang][Driver] Accept -stdlib=macports-libstdc++
  (MacPorts libgcc libstdc++)
 
 MacPorts passes it whenever one of its clangs builds C++ on old macOS. It selects libstdc++; run natively on PowerPC Darwin, headers come from <prefix>/include/gcc/c++ and the library from <prefix>/lib/libgcc.

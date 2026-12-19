@@ -1,7 +1,7 @@
 From a0b1558a8436477a77cadc06a3245e44e2ac7d6d Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:50 -0700
-Subject: [PATCH 09/31] [clang] Fix __atomic_test_and_set with a bool wider
+Subject: [PATCH 09/32] [clang] Fix __atomic_test_and_set with a bool wider
  than a byte; no CF on PPC
 
 - CGAtomic: __atomic_test_and_set works on a byte (void * operand), so the

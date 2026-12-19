@@ -1,7 +1,7 @@
 From e82282c23b32b06d1df6c7a243c669d8d445f873 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:50 -0700
-Subject: [PATCH 10/32] [clang][PowerPC] Darwin: match GCC record layout for
+Subject: [PATCH 10/33] [clang][PowerPC] Darwin: match GCC record layout for
  unions, aligned types, bitfields
 
 Three differences from GCC 15 / Apple gcc-4.0 on powerpc-apple-darwin9

@@ -1,7 +1,7 @@
 From d6529195b274ec219f06e102084a37708272960d Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:09:05 -0700
-Subject: [PATCH 32/32] [CMake] Export GLIBCXX_USE_CXX11_ABI in LLVMConfig
+Subject: [PATCH 32/33] [CMake] Export GLIBCXX_USE_CXX11_ABI in LLVMConfig
 
 HandleLLVMOptions picks the compiler default for out-of-tree projects. When LLVM is built with the old libstdc++ string ABI (GLIBCXX_USE_CXX11_ABI=OFF, as on Mac OS X 10.5 PowerPC with GCC 15), projects built against it then fail to link with libLLVM. Carry LLVM's setting in LLVMConfig.
 ---

@@ -1,7 +1,7 @@
 From 95d96eadcf2e385e82b33943c29658f2360d5476 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 09:04:46 -0700
-Subject: [PATCH 04/32] [PowerPC][Darwin] Match Apple GCC's ABI; add a gcc-4.0
+Subject: [PATCH 04/33] [PowerPC][Darwin] Match Apple GCC's ABI; add a gcc-4.0
  cross-check
 
 clang now agrees with Apple gcc-4.0 on all 122 generated cases (layouts,

@@ -1,7 +1,7 @@
 From 9d4496e22d83787a52e94fed7f562069cb483218 Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 12:29:21 -0700
-Subject: [PATCH 18/31] [clang] Darwin PowerPC: atomic load/store may use
+Subject: [PATCH 18/32] [clang] Darwin PowerPC: atomic load/store may use
  libatomic
 
 Before 10.9 Darwin has no __atomic_* in libSystem, so clang rejects atomic loads and stores that need a library call. On PowerPC those come from GCC's libatomic, as for GCC-built code (MacPorts links -latomic), and 32-bit PowerPC needs them for every 64-bit atomic.

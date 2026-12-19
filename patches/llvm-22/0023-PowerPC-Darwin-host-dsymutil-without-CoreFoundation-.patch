@@ -1,7 +1,7 @@
 From b9619fa4fa8cb5c6dbde1d3a0f3e0caa64fb232e Mon Sep 17 00:00:00 2001
 From: Chris Stuberg <360036176+cmstuberg@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:49:06 -0700
-Subject: [PATCH 23/32] PowerPC Darwin host: dsymutil without CoreFoundation;
+Subject: [PATCH 23/33] PowerPC Darwin host: dsymutil without CoreFoundation;
  xlink keeps -framework
 
 On a 10.5 PowerPC host CoreFoundation loads Apple's libstdc++, which clashes with GCC's; dsymutil uses CF only for Info.plist bundle info and already has a fallback. xlink.sh no longer drops -framework with the -f flags, and drops -Xlinker --long-plt (an ELF option CMake's check accepts when links are only recorded).
