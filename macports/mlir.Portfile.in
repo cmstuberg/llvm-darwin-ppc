@@ -25,7 +25,7 @@ set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
 set ppc_build       @BUILD@
 master_sites        https://github.com/cmstuberg/llvm-darwin-ppc/releases/download/mlir-${version}-ppc${ppc_build}/
 distname            mlir-${version}-darwin9-ppc
-dist_subdir         mlir-${llvm_version}
+dist_subdir         mlir-${llvm_version}/ppc${ppc_build}
 use_xz              yes
 extract.mkdir       yes
 checksums           rmd160  @RMD@ \

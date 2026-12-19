@@ -26,7 +26,7 @@ set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
 set ppc_build       @BUILD@
 master_sites        https://github.com/cmstuberg/llvm-darwin-ppc/releases/download/flang-${version}-ppc${ppc_build}/
 distname            flang-${version}-darwin9-ppc
-dist_subdir         flang-${llvm_version}
+dist_subdir         flang-${llvm_version}/ppc${ppc_build}
 use_xz              yes
 extract.mkdir       yes
 checksums           rmd160  @RMD@ \

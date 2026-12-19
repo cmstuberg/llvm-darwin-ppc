@@ -28,7 +28,7 @@ set llvm_dir        ${prefix}/libexec/llvm-${llvm_version}
 set ppc_build       @BUILD@
 master_sites        https://github.com/cmstuberg/llvm-darwin-ppc/releases/download/llvm-${version}-ppc${ppc_build}/
 distname            llvm-${version}-darwin9-ppc
-dist_subdir         llvm-${llvm_version}
+dist_subdir         llvm-${llvm_version}/ppc${ppc_build}
 use_xz              yes
 extract.mkdir       yes
 checksums           rmd160  @RMD@ \
@@ -85,5 +85,10 @@ destroot {
     puts $f "    \"${prefix}/lib/libMacportsLegacySupport.a\""
     puts $f "    \"${prefix}/lib/libgcc/libatomic.dylib\")"
     puts $f "endif()"
+    # LLVM is built with libstdc++'s old string ABI. Code built against it must
+    # match; HandleLLVMOptions would otherwise pick GCC 15's default (the new
+    # one) for out-of-tree projects, which then fail to link with libLLVM.
+    puts $f "set(GLIBCXX_USE_CXX11_ABI OFF CACHE BOOL \"Use new libstdc++ CXX11 ABI (must match LLVM's)\")"
+    puts $f "add_compile_definitions(_GLIBCXX_USE_CXX11_ABI=0)"
     close $f
 }
